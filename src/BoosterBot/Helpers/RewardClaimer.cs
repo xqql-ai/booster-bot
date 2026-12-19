@@ -43,6 +43,8 @@ namespace BoosterBot.Helpers
 
         // Calibrated thresholds from 1920x1080 EN reference captures
         private const int RedBadgeMinPixels = 50;
+        // Season Pass red badge sits on the LEFT side of the SEASON PASS button (calibrated: X=729..751, Y=72..95 -> 198px vs 0px)
+        private static readonly Box1080 SeasonPassRedBadgeBox = new Box1080(718, 66, 765, 108);
         private const double CloseXRedRatioMin = 0.25;
         private const double CloseXWhiteRatioMin = 0.03;
 
@@ -184,7 +186,7 @@ namespace BoosterBot.Helpers
                 var mainFrame = CaptureFrame();
                 int missionsBadge = CountNotificationRed(mainFrame, new Box1080(1155, 68, 1202, 106));
                 int shopBadge = CountNotificationRed(mainFrame, new Box1080(690, 955, 735, 1000));
-                int seasonPassBadge = CountNotificationRed(mainFrame, new Box1080(855, 68, 902, 106));
+                int seasonPassBadge = CountNotificationRed(mainFrame, SeasonPassRedBadgeBox);
                 Log($"Main menu badges -> MissionsRedPx={missionsBadge}, ShopRedPx={shopBadge}, SeasonPassRedPx={seasonPassBadge}.");
             }
             catch (Exception ex)
@@ -431,7 +433,7 @@ namespace BoosterBot.Helpers
 
             // Re-check Season Pass red dot on Main Menu (Missions/Weekly XP may have just unlocked a tier)
             var mainFrame = CaptureFrame();
-            int spRedPx = CountNotificationRed(mainFrame, new Box1080(855, 68, 902, 106));
+            int spRedPx = CountNotificationRed(mainFrame, SeasonPassRedBadgeBox);
             if (spRedPx < RedBadgeMinPixels)
             {
                 Log($"Season Pass: no red notification badge detected (redPx={spRedPx} < {RedBadgeMinPixels}); skipping without entering.");
