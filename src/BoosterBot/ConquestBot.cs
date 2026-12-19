@@ -9,10 +9,13 @@ namespace BoosterBot
     internal class ConquestBot : BaseBot
     {
         private readonly GameState _maxTier;
+        private readonly RewardClaimer _rewardClaimer;
+        private DateTime _lastRewardClaimUtc = DateTime.MinValue;
 
         public ConquestBot(BotConfig config, int retreat, GameState maxTier) : base(config, retreat)
         {
             _maxTier = maxTier;
+            _rewardClaimer = new RewardClaimer(_config, _game);
             // Debug();
         }
 
@@ -81,6 +84,26 @@ namespace BoosterBot
                 if (onMenu)
                 {
                     Log("Conquest_Log_Menu_Main");
+                    if (ShouldClaimRewards())
+                    {
+                        CheckForPause();
+                        var executed = _rewardClaimer.TryClaimAll();
+                        if (executed)
+                            _lastRewardClaimUtc = DateTime.UtcNow;
+
+                        // Confirm back on main menu before entering Game Modes -> Conquest
+                        _config.GetWindowPositions();
+                        if (!Check(_game.CanIdentifyMainMenu))
+                        {
+                            _game.ResetClick();
+                            _game.ResetMenu();
+                            Thread.Sleep(1500);
+                            _config.GetWindowPositions();
+                            if (!Check(_game.CanIdentifyMainMenu))
+                                continue;
+                        }
+                    }
+
                     NavigateToGameModes();
                     NavigateToConquestMenu();
                     RunMatchLoop();
@@ -192,6 +215,14 @@ namespace BoosterBot
             var run = true;
             while (run)
             {
+                if (ShouldClaimRewards())
+                {
+                    CheckForPause();
+                    Logger.Log(_config.Localizer, "[RewardClaimer] Claim interval reached in Conquest lobby. Returning to main menu.", _logPath, directWrite: true);
+                    ReturnToMainMenuFromConquest();
+                    return;
+                }
+
                 if (!SelectLobby())
                 {
                     DetermineLoopEntryPoint();
@@ -209,12 +240,62 @@ namespace BoosterBot
 
                     if (!success)
                         _game.BlindReset();
+
+                    if (ShouldClaimRewards())
+                    {
+                        CheckForPause();
+                        Logger.Log(_config.Localizer, "[RewardClaimer] Claim interval reached after Conquest match. Returning to main menu.", _logPath, directWrite: true);
+                        ReturnToMainMenuFromConquest();
+                        return;
+                    }
                 }
                 else
                 {
                     _game.BlindReset();
                     run = false;
                 }
+            }
+        }
+
+        private bool ShouldClaimRewards()
+        {
+            if (!_config.AutoClaimRewards)
+                return false;
+
+            if (_lastRewardClaimUtc == DateTime.MinValue)
+                return true;
+
+            return (DateTime.UtcNow - _lastRewardClaimUtc) >= TimeSpan.FromMinutes(_config.ClaimIntervalMinutes);
+        }
+
+        private void ReturnToMainMenuFromConquest()
+        {
+            for (int attempt = 1; attempt <= 3; attempt++)
+            {
+                CheckForPause();
+                _config.GetWindowPositions();
+
+                // Click bottom-center MAIN nav button (960, 1015 on 1920x1080)
+                var mainNavPoint = new Point(
+                    _config.Window.Left + _config.Center,
+                    _config.Window.Bottom - _config.Scale(65)
+                );
+                SystemUtilities.Click(mainNavPoint);
+                Thread.Sleep(1500);
+
+                _config.GetWindowPositions();
+                if (Check(_game.CanIdentifyMainMenu))
+                    return;
+
+                _game.ResetMenu();
+                Thread.Sleep(1200);
+
+                _config.GetWindowPositions();
+                if (Check(_game.CanIdentifyMainMenu))
+                    return;
+
+                _game.PressEscKey();
+                Thread.Sleep(1000);
             }
         }
 

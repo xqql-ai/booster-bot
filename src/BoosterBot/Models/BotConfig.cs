@@ -32,6 +32,12 @@ namespace BoosterBot
         public bool Downscaled { get => _downscaled; }
         public string LogPath { get => _logPath; }
         public IConfiguration Settings { get => _settings; }
+        public bool AutoClaimRewards { get; }
+        public int ClaimIntervalMinutes { get; }
+        public bool ClaimDailyMissions { get; }
+        public bool ClaimWeeklyChests { get; }
+        public bool ClaimShopFreeCredits { get; }
+        public bool ClaimSeasonPass { get; }
         public int Center { get; set; }
         public int vCenter { get; set; }
         public Rect Window { get; set; }
@@ -182,6 +188,25 @@ namespace BoosterBot
             _downscaled = downscaled;
             _logPath = logPath;
             _useEvent = useEvent;
+
+            AutoClaimRewards = ParseBoolSetting(_settings, "autoClaimRewards", "rewardClaimSettings:autoClaimRewards", defaultValue: true);
+            ClaimIntervalMinutes = ParseIntSetting(_settings, "claimIntervalMinutes", "rewardClaimSettings:claimIntervalMinutes", defaultValue: 120, minValue: 1);
+            ClaimDailyMissions = ParseBoolSetting(_settings, "claimDailyMissions", "rewardClaimSettings:claimDailyMissions", defaultValue: true);
+            ClaimWeeklyChests = ParseBoolSetting(_settings, "claimWeeklyChests", "rewardClaimSettings:claimWeeklyChests", defaultValue: true);
+            ClaimShopFreeCredits = ParseBoolSetting(_settings, "claimShopFreeCredits", "rewardClaimSettings:claimShopFreeCredits", defaultValue: true);
+            ClaimSeasonPass = ParseBoolSetting(_settings, "claimSeasonPass", "rewardClaimSettings:claimSeasonPass", defaultValue: true);
+        }
+
+        private static bool ParseBoolSetting(IConfiguration settings, string primaryKey, string fallbackKey, bool defaultValue)
+        {
+            var raw = settings[primaryKey] ?? settings[fallbackKey];
+            return bool.TryParse(raw, out var parsed) ? parsed : defaultValue;
+        }
+
+        private static int ParseIntSetting(IConfiguration settings, string primaryKey, string fallbackKey, int defaultValue, int minValue)
+        {
+            var raw = settings[primaryKey] ?? settings[fallbackKey];
+            return int.TryParse(raw, out var parsed) && parsed >= minValue ? parsed : defaultValue;
         }
 
         public int Scale(int x) => (int)(Scaling * x);
