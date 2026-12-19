@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 
 namespace BoosterBot.Helpers
 {
@@ -9,6 +11,7 @@ namespace BoosterBot.Helpers
     {
         private readonly BotConfig _config;
         private readonly GameUtilities _game;
+        private readonly WindowsOcrHelper _ocr;
 
         // 1920x1080 reference coordinates (effective vertical game canvas: X 554..1366, center X = 960)
         private const int RefCenterX = 960;
@@ -26,11 +29,14 @@ namespace BoosterBot.Helpers
         private const int MainShopX = 640;
         private const int MainShopY = 1005;
 
+        private const int MainAllianceX = 1280;
+        private const int MainAllianceY = 1005;
+
         private const int BottomMainX = 960;
         private const int BottomMainY = 1015;
 
         private const int ModalCloseX = 960;
-        private const int ModalCloseY = 1026;
+        private const int ModalCloseY = 1021;
 
         private const int ShopCreditsAnchorX = 858;
         private const int ShopCreditsAnchorY = 147;
@@ -38,13 +44,45 @@ namespace BoosterBot.Helpers
         private const int ShopFreeCreditsClickX = 800;
         private const int ShopFreeCreditsClickY = 520;
 
+        private const int AllianceSeeAllX = 1150;
+        private const int AllianceSeeAllY = 272;
+
+        private const int AlliancePersonalRewardsX = 832;
+        private const int AlliancePersonalRewardsY = 730;
+
+        private const int AllianceGroupRewardsX = 1087;
+        private const int AllianceGroupRewardsY = 730;
+
+        private const int BountyDetailActionX = 960;
+        private const int BountyDetailActionY = 880;
+
         private static readonly int[] WeeklyChestCenterXs = { 782, 877, 972, 1067, 1162 };
         private const int WeeklyChestCenterY = 258;
 
+        // Alliance Bounty Board: 3 active slots (top) + 2x4 available grid (bottom)
+        private static readonly (Box1080 Box, int ClickX, int ClickY)[] ActiveBountySlots =
+        {
+            (new Box1080(722, 125, 875, 400), 798, 265),
+            (new Box1080(885, 125, 1038, 400), 961, 265),
+            (new Box1080(1048, 125, 1200, 400), 1124, 265)
+        };
+
+        private static readonly (int Left, int Right, int CenterX)[] AvailableBountyCols =
+        {
+            (722, 838, 780),
+            (842, 958, 900),
+            (962, 1078, 1020),
+            (1082, 1198, 1140)
+        };
+
+        private static readonly (int Top, int Bottom, int CardCenterY, int GrabBtnY)[] AvailableBountyRows =
+        {
+            (420, 660, 530, 638),
+            (675, 915, 780, 890)
+        };
+
         // Calibrated thresholds from 1920x1080 EN reference captures
         private const int RedBadgeMinPixels = 50;
-        // Season Pass red badge sits on the LEFT side of the SEASON PASS button (calibrated: X=729..751, Y=72..95 -> 198px vs 0px)
-        private static readonly Box1080 SeasonPassRedBadgeBox = new Box1080(718, 66, 765, 108);
         private const double CloseXRedRatioMin = 0.25;
         private const double CloseXWhiteRatioMin = 0.03;
 
@@ -64,12 +102,21 @@ namespace BoosterBot.Helpers
         private const int SeasonPassPadlockWhiteMax = 180;
         private const int MaxSeasonPassClaims = 5;
 
+        private const int MaxActiveBounties = 3;
+        private const int MaxAllianceRewardClaimsPerModal = 5;
+
+        private static readonly Regex ProgressFractionRegex = new(@"(\d+)\s*/\s*(\d+)", RegexOptions.Compiled);
+        private static readonly Regex PointsRegex = new(@"(\d+)\s*p[o0a]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
         private enum ClaimScreen
         {
             MainMenu,
             Missions,
             Shop,
             SeasonPass,
+            Alliance,
+            AllianceBountyBoard,
+            AllianceRewards,
             DismissOverlay
         }
 
@@ -86,6 +133,22 @@ namespace BoosterBot.Helpers
                 Top = top;
                 Right = right;
                 Bottom = bottom;
+            }
+        }
+
+        private readonly struct BountyEvaluation
+        {
+            public readonly bool Eligible;
+            public readonly int Priority;
+            public readonly int Points;
+            public readonly string Reason;
+
+            public BountyEvaluation(bool eligible, int priority, int points, string reason)
+            {
+                Eligible = eligible;
+                Priority = priority;
+                Points = points;
+                Reason = reason;
             }
         }
 
@@ -116,6 +179,29 @@ namespace BoosterBot.Helpers
                 double scaleY = Height / (double)RefHeight;
                 int mapped = (int)Math.Round(y1080 * scaleY);
                 return Math.Clamp(mapped, 0, Height - 1);
+            }
+
+            public int ToRefX(int frameX)
+            {
+                double scaleY = Height / (double)RefHeight;
+                if (scaleY <= 0) return RefCenterX;
+                return (int)Math.Round(RefCenterX + (frameX - Width / 2.0) / scaleY);
+            }
+
+            public int ToRefY(int frameY)
+            {
+                double scaleY = Height / (double)RefHeight;
+                if (scaleY <= 0) return 0;
+                return (int)Math.Round(frameY / scaleY);
+            }
+
+            public Rectangle ToPixelRect(Box1080 box)
+            {
+                int x1 = MapX(box.Left);
+                int y1 = MapY(box.Top);
+                int x2 = MapX(box.Right);
+                int y2 = MapY(box.Bottom);
+                return new Rectangle(x1, y1, Math.Max(1, x2 - x1), Math.Max(1, y2 - y1));
             }
 
             public (int Matches, int Total, double Ratio) CountMatchingPixels(Box1080 box, Func<byte, byte, byte, bool> predicate)
@@ -155,10 +241,11 @@ namespace BoosterBot.Helpers
         {
             _config = config;
             _game = game;
+            _ocr = new WindowsOcrHelper();
         }
 
         /// <summary>
-        /// Runs the configured daily reward claim sequence starting from the main menu.
+        /// Runs the configured daily reward & alliance bounty claim sequence starting from the main menu.
         /// Returns true if the claim cycle was executed, or false if skipped before running.
         /// </summary>
         public bool TryClaimAll()
@@ -174,20 +261,24 @@ namespace BoosterBot.Helpers
                 return false;
             }
 
-            Log($"Starting auto-claim cycle (interval={_config.ClaimIntervalMinutes}m, daily={_config.ClaimDailyMissions}, weekly={_config.ClaimWeeklyChests}, shop={_config.ClaimShopFreeCredits}, seasonPass={_config.ClaimSeasonPass}).");
+            Log($"Starting auto-claim cycle (interval={_config.ClaimIntervalMinutes}m, daily={_config.ClaimDailyMissions}, weekly={_config.ClaimWeeklyChests}, shop={_config.ClaimShopFreeCredits}, seasonPass={_config.ClaimSeasonPass}, allianceBounties={_config.ClaimAllianceBounties}, allianceRewards={_config.ClaimAllianceRewards}, winOcr={_ocr.IsAvailable}).");
 
             int dailyClaimed = 0;
             int weeklyTapped = 0;
             bool shopClaimed = false;
             int seasonPassClaimed = 0;
+            int allianceBountiesClaimed = 0;
+            int allianceBountiesGrabbed = 0;
+            int allianceRewardsClaimed = 0;
 
             try
             {
                 var mainFrame = CaptureFrame();
                 int missionsBadge = CountNotificationRed(mainFrame, new Box1080(1155, 68, 1202, 106));
                 int shopBadge = CountNotificationRed(mainFrame, new Box1080(690, 955, 735, 1000));
-                int seasonPassBadge = CountNotificationRed(mainFrame, SeasonPassRedBadgeBox);
-                Log($"Main menu badges -> MissionsRedPx={missionsBadge}, ShopRedPx={shopBadge}, SeasonPassRedPx={seasonPassBadge}.");
+                int seasonPassBadge = CountNotificationRed(mainFrame, new Box1080(855, 68, 902, 106));
+                int allianceBadge = CountNotificationRed(mainFrame, new Box1080(1310, 930, 1366, 995));
+                Log($"Main menu badges -> MissionsRedPx={missionsBadge}, ShopRedPx={shopBadge}, SeasonPassRedPx={seasonPassBadge}, AllianceRedPx={allianceBadge}.");
             }
             catch (Exception ex)
             {
@@ -242,7 +333,23 @@ namespace BoosterBot.Helpers
                 }
             }
 
-            Log($"Auto-claim cycle finished: dailyClaimed={dailyClaimed}, weeklyChestsTapped={weeklyTapped}, shopCreditsClaimed={shopClaimed}, seasonPassClaimed={seasonPassClaimed}.");
+            if (_config.ClaimAllianceBounties || _config.ClaimAllianceRewards)
+            {
+                try
+                {
+                    (allianceBountiesClaimed, allianceBountiesGrabbed, allianceRewardsClaimed) = ClaimAllianceBountiesAndRewards();
+                }
+                catch (Exception ex)
+                {
+                    Log($"Alliance step error: {ex.Message}");
+                }
+                finally
+                {
+                    EnsureOnMainMenu("after Alliance");
+                }
+            }
+
+            Log($"Auto-claim cycle finished: dailyClaimed={dailyClaimed}, weeklyChestsTapped={weeklyTapped}, shopCreditsClaimed={shopClaimed}, seasonPassClaimed={seasonPassClaimed}, allianceBountiesClaimed={allianceBountiesClaimed}, allianceBountiesGrabbed={allianceBountiesGrabbed}, allianceRewardsClaimed={allianceRewardsClaimed}.");
             return true;
         }
 
@@ -261,13 +368,13 @@ namespace BoosterBot.Helpers
             SleepWithPauseCheck(1800);
 
             var frame = CaptureFrame();
-            if (!HasCloseXButton(frame))
+            if (!TryFindCloseXButton(frame, out int closeY))
             {
                 Log("Missions modal not confirmed on first click; retrying Missions button once.");
                 Click1080(MainMissionsX, MainMissionsY, ClaimScreen.MainMenu, "Open Missions (retry)");
                 SleepWithPauseCheck(1800);
                 frame = CaptureFrame();
-                if (!HasCloseXButton(frame))
+                if (!TryFindCloseXButton(frame, out closeY))
                 {
                     Log("Missions modal still not confirmed (Close X not detected); aborting Missions step safely.");
                     return (0, 0);
@@ -281,7 +388,7 @@ namespace BoosterBot.Helpers
                 {
                     WaitIfPaused();
                     frame = CaptureFrame();
-                    if (!HasCloseXButton(frame))
+                    if (!TryFindCloseXButton(frame, out _))
                     {
                         Log("Missions modal no longer open during daily scan; stopping daily mission loop.");
                         break;
@@ -311,14 +418,13 @@ namespace BoosterBot.Helpers
             {
                 WaitIfPaused();
                 frame = CaptureFrame();
-                if (HasCloseXButton(frame))
+                if (TryFindCloseXButton(frame, out _))
                 {
                     for (int i = 0; i < WeeklyChestCenterXs.Length; i++)
                     {
                         WaitIfPaused();
                         int cx = WeeklyChestCenterXs[i];
 
-                        // Measure left progress bar fill and padlock white pixels inside chest icon
                         var barStats = frame.CountMatchingPixels(
                             new Box1080(cx - 52, 238, cx - 32, 252),
                             IsWeeklyBarCyan);
@@ -342,7 +448,7 @@ namespace BoosterBot.Helpers
                         SleepWithPauseCheck(400);
 
                         frame = CaptureFrame();
-                        if (!HasCloseXButton(frame))
+                        if (!TryFindCloseXButton(frame, out _))
                         {
                             Log("Missions modal closed unexpectedly during weekly chests; stopping.");
                             break;
@@ -353,9 +459,9 @@ namespace BoosterBot.Helpers
 
             // A3. Close Missions modal via bottom red X
             frame = CaptureFrame();
-            if (HasCloseXButton(frame))
+            if (TryFindCloseXButton(frame, out closeY))
             {
-                Click1080(ModalCloseX, ModalCloseY, ClaimScreen.Missions, "Close Missions modal");
+                Click1080(ModalCloseX, closeY, ClaimScreen.Missions, "Close Missions modal");
                 SleepWithPauseCheck(1500);
             }
 
@@ -431,9 +537,8 @@ namespace BoosterBot.Helpers
                 return 0;
             }
 
-            // Re-check Season Pass red dot on Main Menu (Missions/Weekly XP may have just unlocked a tier)
             var mainFrame = CaptureFrame();
-            int spRedPx = CountNotificationRed(mainFrame, SeasonPassRedBadgeBox);
+            int spRedPx = CountNotificationRed(mainFrame, new Box1080(855, 68, 902, 106));
             if (spRedPx < RedBadgeMinPixels)
             {
                 Log($"Season Pass: no red notification badge detected (redPx={spRedPx} < {RedBadgeMinPixels}); skipping without entering.");
@@ -445,7 +550,7 @@ namespace BoosterBot.Helpers
             SleepWithPauseCheck(1800);
 
             var frame = CaptureFrame();
-            if (!HasCloseXButton(frame))
+            if (!TryFindCloseXButton(frame, out int closeY))
             {
                 Log("Season Pass modal not confirmed (Close X not detected); aborting Season Pass step safely.");
                 return 0;
@@ -456,7 +561,7 @@ namespace BoosterBot.Helpers
             {
                 WaitIfPaused();
                 frame = CaptureFrame();
-                if (!HasCloseXButton(frame))
+                if (!TryFindCloseXButton(frame, out _))
                 {
                     Log("Season Pass modal closed unexpectedly; stopping Season Pass claim loop.");
                     break;
@@ -481,13 +586,577 @@ namespace BoosterBot.Helpers
             }
 
             frame = CaptureFrame();
-            if (HasCloseXButton(frame))
+            if (TryFindCloseXButton(frame, out closeY))
             {
-                Click1080(ModalCloseX, ModalCloseY, ClaimScreen.SeasonPass, "Close Season Pass modal");
+                Click1080(ModalCloseX, closeY, ClaimScreen.SeasonPass, "Close Season Pass modal");
                 SleepWithPauseCheck(1500);
             }
 
             return claimed;
+        }
+
+        private (int BountiesClaimed, int BountiesGrabbed, int RewardsClaimed) ClaimAllianceBountiesAndRewards()
+        {
+            if (!_ocr.IsAvailable)
+            {
+                Log("Alliance: Windows OCR engine unavailable; skipping Alliance bounties/rewards safely.");
+                return (0, 0, 0);
+            }
+
+            if (!EnsureOnMainMenu("before Alliance"))
+            {
+                Log("Alliance: not on main menu, skipping.");
+                return (0, 0, 0);
+            }
+
+            Click1080(MainAllianceX, MainAllianceY, ClaimScreen.MainMenu, "Open Alliance tab");
+            SleepWithPauseCheck(2200);
+
+            var overviewFrame = CaptureFrame();
+            if (!IsOnAllianceOverview(overviewFrame))
+            {
+                Log("Alliance: overview not confirmed on first click (checking once more after retry).");
+                Click1080(MainAllianceX, MainAllianceY, ClaimScreen.MainMenu, "Open Alliance tab (retry)");
+                SleepWithPauseCheck(2200);
+                overviewFrame = CaptureFrame();
+                if (!IsOnAllianceOverview(overviewFrame))
+                {
+                    Log("Alliance: overview still not confirmed (user may not be in an Alliance or loading timed out); skipping.");
+                    Click1080(BottomMainX, BottomMainY, ClaimScreen.Alliance, "Return to Main Menu from Alliance");
+                    SleepWithPauseCheck(1500);
+                    return (0, 0, 0);
+                }
+            }
+
+            int bountiesClaimed = 0;
+            int bountiesGrabbed = 0;
+            int rewardsClaimed = 0;
+
+            // D1 & D2: Open Bounty Board ("See ALL >") to claim completed active bounties and grab bot-friendly ones
+            if (_config.ClaimAllianceBounties)
+            {
+                try
+                {
+                    (bountiesClaimed, bountiesGrabbed) = ProcessAllianceBountyBoard();
+                }
+                catch (Exception ex)
+                {
+                    Log($"Alliance Bounty Board error: {ex.Message}");
+                }
+                finally
+                {
+                    CloseOpenAllianceModals("after Bounty Board");
+                }
+            }
+
+            // D3 (2A): Check End of Week Rewards (PERSONAL & ALLIANCE)
+            if (_config.ClaimAllianceRewards)
+            {
+                try
+                {
+                    rewardsClaimed = ClaimAllianceEndOfWeekRewards();
+                }
+                catch (Exception ex)
+                {
+                    Log($"Alliance End-of-Week Rewards error: {ex.Message}");
+                }
+                finally
+                {
+                    CloseOpenAllianceModals("after Alliance Rewards");
+                }
+            }
+
+            Click1080(BottomMainX, BottomMainY, ClaimScreen.Alliance, "Return to Main Menu from Alliance");
+            SleepWithPauseCheck(1500);
+
+            return (bountiesClaimed, bountiesGrabbed, rewardsClaimed);
+        }
+
+        private (int Claimed, int Grabbed) ProcessAllianceBountyBoard()
+        {
+            Click1080(AllianceSeeAllX, AllianceSeeAllY, ClaimScreen.Alliance, "Open Alliance Bounty Board (See ALL)");
+            SleepWithPauseCheck(2000);
+
+            var frame = CaptureFrame();
+            if (!TryFindCloseXButton(frame, out int closeY))
+            {
+                Log("Alliance Bounty Board modal not confirmed (Close X not detected); skipping Bounty Board.");
+                return (0, 0);
+            }
+
+            int claimed = 0;
+            int grabbed = 0;
+
+            // D1. Claim all completed active bounties (up to 3)
+            for (int iteration = 1; iteration <= MaxActiveBounties; iteration++)
+            {
+                WaitIfPaused();
+                frame = CaptureFrame();
+                if (!TryFindCloseXButton(frame, out closeY))
+                {
+                    Log("Alliance Bounty Board closed unexpectedly during active claim scan.");
+                    break;
+                }
+
+                int completedSlotIndex = -1;
+                string completedText = string.Empty;
+                int curVal = 0, tgtVal = 0;
+
+                for (int s = 0; s < ActiveBountySlots.Length; s++)
+                {
+                    string slotText = OcrBoxText(frame, ActiveBountySlots[s].Box);
+                    if (TryParseCompletedProgress(slotText, out int c, out int t))
+                    {
+                        completedSlotIndex = s;
+                        completedText = slotText;
+                        curVal = c;
+                        tgtVal = t;
+                        break;
+                    }
+                }
+
+                if (completedSlotIndex < 0)
+                {
+                    Log($"Alliance Active Bounties scan #{iteration}: no completed active bounty found.");
+                    break;
+                }
+
+                var slot = ActiveBountySlots[completedSlotIndex];
+                Log($"Alliance Active Bounty Slot #{completedSlotIndex + 1} COMPLETED ({curVal}/{tgtVal}: \"{completedText}\"); claiming at ({slot.ClickX}, {slot.ClickY}).");
+                Click1080(slot.ClickX, slot.ClickY, ClaimScreen.AllianceBountyBoard, $"Claim Active Bounty Slot #{completedSlotIndex + 1}");
+                SleepWithPauseCheck(1400);
+
+                // Handle optional detail popup with centered CLAIM button at (960, 880)
+                frame = CaptureFrame();
+                string detailBtnText = OcrBoxText(frame, new Box1080(850, 835, 1070, 935));
+                if (detailBtnText.Contains("CLAIM", StringComparison.OrdinalIgnoreCase) ||
+                    detailBtnText.Contains("COLLECT", StringComparison.OrdinalIgnoreCase))
+                {
+                    Log($"Alliance Bounty detail popup detected (\"{detailBtnText}\"); clicking CLAIM at ({BountyDetailActionX}, {BountyDetailActionY}).");
+                    Click1080(BountyDetailActionX, BountyDetailActionY, ClaimScreen.AllianceBountyBoard, "Confirm Claim Active Bounty");
+                    SleepWithPauseCheck(1500);
+                }
+                else if (detailBtnText.Contains("DROP", StringComparison.OrdinalIgnoreCase) ||
+                         detailBtnText.Contains("ABANDON", StringComparison.OrdinalIgnoreCase))
+                {
+                    Log($"Alliance Bounty detail popup unexpectedly showed \"{detailBtnText}\"; closing popup safely without dropping.");
+                    if (TryFindCloseXButton(frame, out int popupCloseY))
+                    {
+                        Click1080(ModalCloseX, popupCloseY, ClaimScreen.AllianceBountyBoard, "Close unexpected detail popup");
+                        SleepWithPauseCheck(1000);
+                    }
+                    break;
+                }
+
+                claimed++;
+                DismissRewardPopup($"Dismiss Active Bounty #{iteration} popup");
+                SleepWithPauseCheck(700);
+            }
+
+            // D2. Grab bot-friendly available bounties (1B strict filter) until active slots are full (3/3) or none eligible
+            var failedBoardSlots = new HashSet<string>();
+
+            for (int grabAttempt = 1; grabAttempt <= MaxActiveBounties; grabAttempt++)
+            {
+                WaitIfPaused();
+                frame = CaptureFrame();
+                if (!TryFindCloseXButton(frame, out closeY))
+                {
+                    Log("Alliance Bounty Board closed unexpectedly during grab scan.");
+                    break;
+                }
+
+                int occupiedBefore = CountOccupiedActiveBounties(frame, out string activeSummary);
+                Log($"Alliance Bounty grab scan #{grabAttempt}: active slots occupied={occupiedBefore}/{MaxActiveBounties} [{activeSummary}].");
+                if (occupiedBefore >= MaxActiveBounties)
+                    break;
+
+                bool foundBest = false;
+                int bestRow = -1;
+                int bestCol = -1;
+                BountyEvaluation bestEval = default;
+                string bestText = string.Empty;
+
+                for (int r = 0; r < AvailableBountyRows.Length; r++)
+                {
+                    var row = AvailableBountyRows[r];
+                    for (int c = 0; c < AvailableBountyCols.Length; c++)
+                    {
+                        var col = AvailableBountyCols[c];
+                        string key = $"R{r + 1}C{c + 1}";
+                        var cardBox = new Box1080(col.Left, row.Top, col.Right, row.Bottom);
+                        string ocrText = OcrBoxText(frame, cardBox);
+                        var eval = EvaluateBountyCandidate(ocrText);
+
+                        Log($"  Bounty {key}: text=\"{ocrText}\" => {(eval.Eligible ? $"ELIGIBLE(P{eval.Priority}, pts={eval.Points}, {eval.Reason})" : $"SKIP({eval.Reason})")}");
+
+                        if (!eval.Eligible || failedBoardSlots.Contains(key))
+                            continue;
+
+                        if (!foundBest ||
+                            eval.Priority > bestEval.Priority ||
+                            (eval.Priority == bestEval.Priority && eval.Points > bestEval.Points))
+                        {
+                            foundBest = true;
+                            bestRow = r;
+                            bestCol = c;
+                            bestEval = eval;
+                            bestText = ocrText;
+                        }
+                    }
+                }
+
+                if (!foundBest)
+                {
+                    Log("Alliance Bounty Board: no bot-friendly bounty available under 1B filter; leaving remaining active slot(s) open.");
+                    break;
+                }
+
+                var chosenCol = AvailableBountyCols[bestCol];
+                var chosenRow = AvailableBountyRows[bestRow];
+                string chosenKey = $"R{bestRow + 1}C{bestCol + 1}";
+
+                Log($"Alliance Bounty Board: selecting {chosenKey} (\"{bestText}\", P{bestEval.Priority}, pts={bestEval.Points}, {bestEval.Reason}); clicking GRAB at ({chosenCol.CenterX}, {chosenRow.GrabBtnY}).");
+                Click1080(chosenCol.CenterX, chosenRow.GrabBtnY, ClaimScreen.AllianceBountyBoard, $"Grab Bounty {chosenKey}");
+                SleepWithPauseCheck(1200);
+
+                // If clicking opened the detail modal (with centered GRAB button at 960, 880), click GRAB to confirm
+                frame = CaptureFrame();
+                string popupAction = OcrBoxText(frame, new Box1080(850, 835, 1070, 935));
+                if (popupAction.Contains("GRAB", StringComparison.OrdinalIgnoreCase) ||
+                    popupAction.Contains("6RAB", StringComparison.OrdinalIgnoreCase))
+                {
+                    Log($"Alliance Bounty detail popup opened (\"{popupAction}\"); confirming GRAB at ({BountyDetailActionX}, {BountyDetailActionY}).");
+                    Click1080(BountyDetailActionX, BountyDetailActionY, ClaimScreen.AllianceBountyBoard, $"Confirm Grab Bounty {chosenKey}");
+                    SleepWithPauseCheck(1200);
+
+                    // If detail popup is still open (e.g. grab failed/disabled), close it back to Bounty Board
+                    frame = CaptureFrame();
+                    string stillPopup = OcrBoxText(frame, new Box1080(850, 835, 1070, 935));
+                    if ((stillPopup.Contains("GRAB", StringComparison.OrdinalIgnoreCase) || stillPopup.Contains("6RAB", StringComparison.OrdinalIgnoreCase)) &&
+                        TryFindCloseXButton(frame, out int detailCloseY))
+                    {
+                        Click1080(ModalCloseX, detailCloseY, ClaimScreen.AllianceBountyBoard, $"Close Bounty detail popup {chosenKey}");
+                        SleepWithPauseCheck(1000);
+                    }
+                }
+
+                DismissRewardPopup($"Dismiss Bounty grab {chosenKey} toast");
+                SleepWithPauseCheck(700);
+
+                frame = CaptureFrame();
+                int occupiedAfter = CountOccupiedActiveBounties(frame, out _);
+                if (occupiedAfter > occupiedBefore)
+                {
+                    grabbed++;
+                    Log($"Alliance Bounty {chosenKey} grabbed successfully (occupied {occupiedBefore} -> {occupiedAfter}).");
+                }
+                else
+                {
+                    failedBoardSlots.Add(chosenKey);
+                    Log($"Alliance Bounty {chosenKey} did not increase occupied count ({occupiedBefore} -> {occupiedAfter}); marking slot skipped for this cycle.");
+                }
+            }
+
+            // Close Bounty Board
+            frame = CaptureFrame();
+            if (TryFindCloseXButton(frame, out closeY))
+            {
+                Click1080(ModalCloseX, closeY, ClaimScreen.AllianceBountyBoard, "Close Alliance Bounty Board");
+                SleepWithPauseCheck(1500);
+            }
+
+            return (claimed, grabbed);
+        }
+
+        private int ClaimAllianceEndOfWeekRewards()
+        {
+            int totalClaimed = 0;
+
+            totalClaimed += TryClaimSingleAllianceRewardPanel("PERSONAL", AlliancePersonalRewardsX, AlliancePersonalRewardsY);
+            totalClaimed += TryClaimSingleAllianceRewardPanel("ALLIANCE", AllianceGroupRewardsX, AllianceGroupRewardsY);
+
+            return totalClaimed;
+        }
+
+        private int TryClaimSingleAllianceRewardPanel(string label, int cardX, int cardY)
+        {
+            WaitIfPaused();
+            var overview = CaptureFrame();
+            if (!IsOnAllianceOverview(overview))
+            {
+                Log($"Alliance Rewards ({label}): not on Alliance overview, skipping.");
+                return 0;
+            }
+
+            Click1080(cardX, cardY, ClaimScreen.Alliance, $"Open Alliance End-of-Week Rewards ({label})");
+            SleepWithPauseCheck(1600);
+
+            var frame = CaptureFrame();
+            if (!TryFindCloseXButton(frame, out int closeY))
+            {
+                Log($"Alliance Rewards ({label}): modal not confirmed (no Close X), skipping.");
+                return 0;
+            }
+
+            int claimed = 0;
+            for (int iteration = 1; iteration <= MaxAllianceRewardClaimsPerModal; iteration++)
+            {
+                WaitIfPaused();
+                frame = CaptureFrame();
+                if (!TryFindCloseXButton(frame, out closeY))
+                    break;
+
+                var words = _ocr.RecognizeCropWords(
+                    frame.Bgra,
+                    frame.Width,
+                    frame.Height,
+                    frame.Stride,
+                    frame.ToPixelRect(new Box1080(620, 160, 1300, 935)),
+                    upscaleFactor: 2);
+
+                OcrWordHit? claimHit = null;
+                foreach (var hit in words)
+                {
+                    bool isClaimWord =
+                        string.Equals(hit.Text, "CLAIM", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(hit.Text, "COLLECT", StringComparison.OrdinalIgnoreCase) ||
+                        hit.Text.StartsWith("CLAIM", StringComparison.OrdinalIgnoreCase);
+
+                    if (!isClaimWord)
+                        continue;
+
+                    // Strict anti-purchase guard on OCR line text
+                    if (hit.LineText.Contains("GOLD", StringComparison.OrdinalIgnoreCase) ||
+                        hit.LineText.Contains("BUY", StringComparison.OrdinalIgnoreCase) ||
+                        hit.LineText.Contains("$", StringComparison.OrdinalIgnoreCase) ||
+                        hit.LineText.Contains("PREMIUM", StringComparison.OrdinalIgnoreCase) ||
+                        hit.LineText.Contains("BUNDLE", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    int refX = frame.ToRefX(hit.CenterX);
+                    int refY = frame.ToRefY(hit.CenterY);
+                    if (refX >= 640 && refX <= 1280 && refY >= 180 && refY <= 920)
+                    {
+                        claimHit = hit;
+                        break;
+                    }
+                }
+
+                if (claimHit == null)
+                {
+                    Log($"Alliance Rewards ({label}) scan #{iteration}: no CLAIM button detected.");
+                    break;
+                }
+
+                int clickX = frame.ToRefX(claimHit.Value.CenterX);
+                int clickY = frame.ToRefY(claimHit.Value.CenterY);
+                Log($"Alliance Rewards ({label}) scan #{iteration}: clicking OCR \"{claimHit.Value.Text}\" (line=\"{claimHit.Value.LineText}\") at ({clickX}, {clickY}).");
+                Click1080(clickX, clickY, ClaimScreen.AllianceRewards, $"Claim Alliance {label} Reward #{iteration}");
+                claimed++;
+                SleepWithPauseCheck(1500);
+
+                DismissRewardPopup($"Dismiss Alliance {label} Reward #{iteration}");
+                SleepWithPauseCheck(500);
+            }
+
+            frame = CaptureFrame();
+            if (TryFindCloseXButton(frame, out closeY))
+            {
+                Click1080(ModalCloseX, closeY, ClaimScreen.AllianceRewards, $"Close Alliance {label} Rewards modal");
+                SleepWithPauseCheck(1200);
+            }
+
+            return claimed;
+        }
+
+        private void CloseOpenAllianceModals(string stage)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                try
+                {
+                    var frame = CaptureFrame();
+                    if (!TryFindCloseXButton(frame, out int closeY))
+                        return;
+
+                    Log($"Closing lingering Alliance modal ({stage}, attempt {i + 1}/2) at (960, {closeY}).");
+                    Click1080(ModalCloseX, closeY, ClaimScreen.AllianceBountyBoard, $"Close Alliance modal ({stage})");
+                    SleepWithPauseCheck(1200);
+                }
+                catch (Exception ex)
+                {
+                    Log($"CloseOpenAllianceModals warning ({stage}): {ex.Message}");
+                    return;
+                }
+            }
+        }
+
+        private bool IsOnAllianceOverview(RgbFrame frame)
+        {
+            if (TryFindCloseXButton(frame, out _))
+                return false;
+
+            string headerText = OcrBoxText(frame, new Box1080(700, 215, 1220, 310));
+            string rewardsText = OcrBoxText(frame, new Box1080(700, 645, 1220, 750));
+            bool ok =
+                headerText.Contains("BOUNT", StringComparison.OrdinalIgnoreCase) ||
+                headerText.Contains("ACTIVE", StringComparison.OrdinalIgnoreCase) ||
+                rewardsText.Contains("PERSONAL", StringComparison.OrdinalIgnoreCase) ||
+                rewardsText.Contains("ALLIANCE", StringComparison.OrdinalIgnoreCase);
+
+            Log($"Alliance overview check: ok={ok}, header=\"{headerText}\", rewards=\"{rewardsText}\".");
+            return ok;
+        }
+
+        private int CountOccupiedActiveBounties(RgbFrame frame, out string summary)
+        {
+            int occupied = 0;
+            var parts = new List<string>(ActiveBountySlots.Length);
+
+            for (int i = 0; i < ActiveBountySlots.Length; i++)
+            {
+                string text = OcrBoxText(frame, ActiveBountySlots[i].Box);
+                bool hasSlotContent =
+                    ProgressFractionRegex.IsMatch(text) ||
+                    text.Contains("POINTS", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("CARD", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("WIN", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("PLAY", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("MOVE", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("DESTROY", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("DISCARD", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("ACTIVATE", StringComparison.OrdinalIgnoreCase);
+
+                if (hasSlotContent)
+                    occupied++;
+
+                parts.Add($"S{i + 1}:{(hasSlotContent ? text : "EMPTY")}");
+            }
+
+            summary = string.Join(" ; ", parts);
+            return occupied;
+        }
+
+        private static bool TryParseCompletedProgress(string ocrText, out int current, out int target)
+        {
+            current = 0;
+            target = 0;
+            if (string.IsNullOrWhiteSpace(ocrText))
+                return false;
+
+            var matches = ProgressFractionRegex.Matches(ocrText);
+            for (int i = matches.Count - 1; i >= 0; i--)
+            {
+                if (int.TryParse(matches[i].Groups[1].Value, out int c) &&
+                    int.TryParse(matches[i].Groups[2].Value, out int t) &&
+                    t > 0 && t <= 500 && c >= t)
+                {
+                    current = c;
+                    target = t;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 1B strict bounty filter tailored for Conquest Turn 1-3 auto-farming bots.
+        /// Explicitly blocks mechanic/card-specific and 4/5/6-Cost bounties; only grabs bot-friendly tasks.
+        /// </summary>
+        private static BountyEvaluation EvaluateBountyCandidate(string rawOcrText)
+        {
+            if (string.IsNullOrWhiteSpace(rawOcrText))
+                return new BountyEvaluation(false, -1, 0, "empty OCR");
+
+            string normalized = Regex.Replace(rawOcrText.ToLowerInvariant(), @"[^a-z0-9\-\+\s]", " ");
+            normalized = Regex.Replace(normalized, @"\s+", " ").Trim();
+            string compact = normalized.Replace(" ", "");
+
+            int points = 0;
+            var ptsMatch = PointsRegex.Match(rawOcrText);
+            if (ptsMatch.Success)
+                int.TryParse(ptsMatch.Groups[1].Value, out points);
+
+            // 1. Hard blocklist: mechanics, deck-specific cards, and high-cost/late-game requirements
+            (string Token, string Label)[] blockedTokens =
+            {
+                ("destroy", "destroy"),
+                ("discard", "discard"),
+                ("move", "move"),
+                ("activate", "activate"),
+                ("skill", "skills"),
+                ("winwith", "win-with specific card"),
+                ("winujth", "win-with specific card"),
+                ("winw1th", "win-with specific card"),
+                ("4cost", "4-cost (turn limit 3)"),
+                ("5cost", "5-cost (turn limit 3)"),
+                ("6cost", "6-cost (turn limit 3)"),
+                ("20ormore", "20+ power"),
+                ("20power", "20+ power"),
+                ("all3", "win all 3 locations"),
+                ("3locations", "win all 3 locations"),
+                ("8cube", "8 cubes"),
+                ("4cube", "4+ cubes"),
+                ("retreat", "opponent retreat"),
+                ("merge", "merge"),
+                ("afflict", "afflict"),
+                ("banish", "banish"),
+                ("endofturn", "end-of-turn"),
+                ("create", "create cards"),
+                ("buff", "buff cards")
+            };
+
+            string compactNoDash = compact.Replace("-", "");
+            foreach (var (token, label) in blockedTokens)
+            {
+                if (compactNoDash.Contains(token, StringComparison.Ordinal))
+                    return new BountyEvaluation(false, -1, points, $"blocked:{label}");
+            }
+
+            // 2. Tier 1 (Priority 100): guaranteed fast progress during Turn 1-3 auto-play
+            if (compactNoDash.Contains("1cost") || compactNoDash.Contains("2cost") || compactNoDash.Contains("3cost"))
+                return new BountyEvaluation(true, 100, points, "tier1:1-3 cost cards");
+
+            if (normalized.Contains("play cards") || compactNoDash.Contains("playcards"))
+                return new BountyEvaluation(true, 100, points, "tier1:play cards");
+
+            if (normalized.Contains("draw") && normalized.Contains("card"))
+                return new BountyEvaluation(true, 100, points, "tier1:draw cards");
+
+            if (normalized.Contains("spend") && normalized.Contains("energy"))
+                return new BountyEvaluation(true, 100, points, "tier1:spend energy");
+
+            // 3. Tier 2 (Priority 60): doable during Conquest auto-farming
+            if (compactNoDash.Contains("10orless") || normalized.Contains("less power"))
+                return new BountyEvaluation(true, 60, points, "tier2:win location <=10 power");
+
+            if (normalized.Contains("fill") || compactNoDash.Contains("4cards"))
+                return new BountyEvaluation(true, 60, points, "tier2:fill/4 cards location");
+
+            if (compactNoDash.Contains("1card"))
+                return new BountyEvaluation(true, 60, points, "tier2:win location 1 card");
+
+            if (normalized.Contains("win a location") || normalized.Contains("win locations"))
+                return new BountyEvaluation(true, 60, points, "tier2:win location");
+
+            if (normalized.Contains("on reveal") || normalized.Contains("ongoing"))
+                return new BountyEvaluation(true, 60, points, "tier2:on-reveal/ongoing");
+
+            if (normalized.Contains("snap"))
+                return new BountyEvaluation(true, 60, points, "tier2:snap");
+
+            if (normalized.Contains("win") && (normalized.Contains("match") || normalized.Contains("game")))
+                return new BountyEvaluation(true, 60, points, "tier2:win matches");
+
+            // Fail-closed for 1B: skip unknown/unrecognized bounties rather than grabbing deck-specific ones
+            return new BountyEvaluation(false, -1, points, "unrecognized-fail-closed");
+        }
+
+        private string OcrBoxText(RgbFrame frame, Box1080 box)
+        {
+            return _ocr.RecognizeCropText(frame.Bgra, frame.Width, frame.Height, frame.Stride, frame.ToPixelRect(box), upscaleFactor: 2);
         }
 
         private (bool Found, int TopY, int CenterY, double TopGlow, double BottomGlow) FindBestClaimableMission(RgbFrame frame)
@@ -588,12 +1257,40 @@ namespace BoosterBot.Helpers
             return (confirmed, anchorStats.Ratio, cardStats.Ratio);
         }
 
-        private bool HasCloseXButton(RgbFrame frame)
+        private bool TryFindCloseXButton(RgbFrame frame, out int closeCenterY1080)
         {
-            var box = new Box1080(926, 998, 994, 1054);
+            closeCenterY1080 = ModalCloseY;
+            var box = new Box1080(926, 976, 994, 1054);
             var redStats = frame.CountMatchingPixels(box, IsCloseXRed);
             var whiteStats = frame.CountMatchingPixels(box, IsPureWhite);
-            return redStats.Ratio >= CloseXRedRatioMin && whiteStats.Ratio >= CloseXWhiteRatioMin;
+            if (redStats.Ratio < CloseXRedRatioMin || whiteStats.Ratio < CloseXWhiteRatioMin)
+                return false;
+
+            int x1 = frame.MapX(box.Left);
+            int x2 = frame.MapX(box.Right);
+            int y1 = frame.MapY(box.Top);
+            int y2 = frame.MapY(box.Bottom);
+            int minY = int.MaxValue;
+            int maxY = -1;
+
+            for (int y = y1; y < y2; y++)
+            {
+                int rowOffset = y * frame.Stride;
+                for (int x = x1; x < x2; x++)
+                {
+                    int idx = rowOffset + (x * 4);
+                    if (IsCloseXRed(frame.Bgra[idx + 2], frame.Bgra[idx + 1], frame.Bgra[idx]))
+                    {
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+
+            if (maxY >= minY)
+                closeCenterY1080 = Math.Clamp(frame.ToRefY((minY + maxY) / 2), 995, 1035);
+
+            return true;
         }
 
         private static int CountNotificationRed(RgbFrame frame, Box1080 box)
@@ -620,9 +1317,9 @@ namespace BoosterBot.Helpers
                 try
                 {
                     var frame = CaptureFrame();
-                    if (HasCloseXButton(frame))
+                    if (TryFindCloseXButton(frame, out int closeY))
                     {
-                        Click1080(ModalCloseX, ModalCloseY, ClaimScreen.Missions, "Recovery close modal X");
+                        Click1080(ModalCloseX, closeY, ClaimScreen.Missions, "Recovery close modal X");
                         SleepWithPauseCheck(1200);
                         if (IsOnMainMenu())
                             return true;
@@ -678,6 +1375,9 @@ namespace BoosterBot.Helpers
 
         private static void AssertSafeClickTarget(int x1080, int y1080, ClaimScreen screen, string reason)
         {
+            bool inCloseX = x1080 >= 925 && x1080 <= 995 && y1080 >= 975 && y1080 <= 1055;
+            bool inMainNav = x1080 >= 910 && x1080 <= 1010 && y1080 >= 985 && y1080 <= 1055;
+
             switch (screen)
             {
                 case ClaimScreen.Missions:
@@ -687,17 +1387,14 @@ namespace BoosterBot.Helpers
 
                     bool inWeeklyBand = y1080 >= 220 && y1080 <= 290;
                     bool inDailyBand = y1080 >= 445 && y1080 <= 930;
-                    bool inCloseX = x1080 >= 930 && x1080 <= 990 && y1080 >= 1000 && y1080 <= 1055;
                     if (!inWeeklyBand && !inDailyBand && !inCloseX)
                         throw new InvalidOperationException($"Blocked out-of-bounds Missions click: ({x1080},{y1080}) [{reason}]");
                     break;
 
                 case ClaimScreen.Shop:
                     // Strictly allow only: Credits shortcut anchor, 25 Free Credits button (X: 750..850, Y: 495..540), or bottom MAIN tab.
-                    // Blocks 400 Gold (X: 900..1030), 1200 Gold (X: 1060..1190), and $4.99+ (Y > 700).
                     bool inCreditsAnchor = x1080 >= 835 && x1080 <= 885 && y1080 >= 125 && y1080 <= 170;
                     bool inFreeCreditsBtn = x1080 >= 750 && x1080 <= 850 && y1080 >= 495 && y1080 <= 540;
-                    bool inMainNav = x1080 >= 910 && x1080 <= 1010 && y1080 >= 985 && y1080 <= 1055;
                     if (!inCreditsAnchor && !inFreeCreditsBtn && !inMainNav)
                         throw new InvalidOperationException($"Blocked unsafe Shop click outside whitelisted zones: ({x1080},{y1080}) [{reason}]");
                     break;
@@ -705,9 +1402,27 @@ namespace BoosterBot.Helpers
                 case ClaimScreen.SeasonPass:
                     // Strictly forbid left panel (X < 1080, contains $9.99 Get Premium!)
                     bool inRightTrack = x1080 >= 1100 && x1080 <= 1360 && y1080 >= 180 && y1080 <= 950;
-                    bool inSpCloseX = x1080 >= 930 && x1080 <= 990 && y1080 >= 1000 && y1080 <= 1055;
-                    if (!inRightTrack && !inSpCloseX)
+                    if (!inRightTrack && !inCloseX)
                         throw new InvalidOperationException($"Blocked unsafe Season Pass click outside right track/close X: ({x1080},{y1080}) [{reason}]");
+                    break;
+
+                case ClaimScreen.Alliance:
+                    bool inSeeAll = x1080 >= 1080 && x1080 <= 1220 && y1080 >= 245 && y1080 <= 305;
+                    bool inRewardsCards = x1080 >= 710 && x1080 <= 1210 && y1080 >= 650 && y1080 <= 810;
+                    if (!inSeeAll && !inRewardsCards && !inMainNav && !inCloseX)
+                        throw new InvalidOperationException($"Blocked unsafe Alliance click outside whitelisted zones: ({x1080},{y1080}) [{reason}]");
+                    break;
+
+                case ClaimScreen.AllianceBountyBoard:
+                    bool inBountyArea = x1080 >= 720 && x1080 <= 1205 && y1080 >= 130 && y1080 <= 935;
+                    if (!inBountyArea && !inCloseX)
+                        throw new InvalidOperationException($"Blocked unsafe Alliance Bounty Board click: ({x1080},{y1080}) [{reason}]");
+                    break;
+
+                case ClaimScreen.AllianceRewards:
+                    bool inRewardsModal = x1080 >= 640 && x1080 <= 1280 && y1080 >= 180 && y1080 <= 920;
+                    if (!inRewardsModal && !inCloseX)
+                        throw new InvalidOperationException($"Blocked unsafe Alliance Rewards click: ({x1080},{y1080}) [{reason}]");
                     break;
 
                 case ClaimScreen.DismissOverlay:

@@ -38,6 +38,8 @@ namespace BoosterBot
         public bool ClaimWeeklyChests { get; }
         public bool ClaimShopFreeCredits { get; }
         public bool ClaimSeasonPass { get; }
+        public bool ClaimAllianceBounties { get; }
+        public bool ClaimAllianceRewards { get; }
         public int Center { get; set; }
         public int vCenter { get; set; }
         public Rect Window { get; set; }
@@ -195,6 +197,8 @@ namespace BoosterBot
             ClaimWeeklyChests = ParseBoolSetting(_settings, "claimWeeklyChests", "rewardClaimSettings:claimWeeklyChests", defaultValue: true);
             ClaimShopFreeCredits = ParseBoolSetting(_settings, "claimShopFreeCredits", "rewardClaimSettings:claimShopFreeCredits", defaultValue: true);
             ClaimSeasonPass = ParseBoolSetting(_settings, "claimSeasonPass", "rewardClaimSettings:claimSeasonPass", defaultValue: true);
+            ClaimAllianceBounties = ParseBoolSetting(_settings, "claimAllianceBounties", "rewardClaimSettings:claimAllianceBounties", defaultValue: true);
+            ClaimAllianceRewards = ParseBoolSetting(_settings, "claimAllianceRewards", "rewardClaimSettings:claimAllianceRewards", defaultValue: true);
         }
 
         private static bool ParseBoolSetting(IConfiguration settings, string primaryKey, string fallbackKey, bool defaultValue)
