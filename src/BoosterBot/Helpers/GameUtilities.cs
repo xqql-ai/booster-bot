@@ -1,7 +1,9 @@
 ﻿using BoosterBot.Models;
 using System;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace BoosterBot
@@ -11,6 +13,17 @@ namespace BoosterBot
         private readonly BotConfig _config;
         private readonly ComponentMappings _mappings;
         private double _defaultConfidence = 0.95;
+
+        // 1920x1080 reference constants for Confirm Your Deck modal & escalated recovery
+        private const int RefCenterX = 960;
+        private const int RefHeight = 1080;
+        private const double ConfirmModalLeftRedMin = 0.22;
+        private const double ConfirmModalLeftBlueMax = 0.05;
+        private const double ConfirmModalRightBlueMin = 0.12;
+        private const double ConfirmModalRightRedMax = 0.05;
+        private const double ConfirmModalBodyDarkMin = 0.45;
+        private const double CloseXRedRatioMin = 0.25;
+        private const double CloseXWhiteRatioMin = 0.03;
 
         public GameUtilities(BotConfig config)
         {
@@ -434,11 +447,259 @@ namespace BoosterBot
 
 		public void PressEscKey() => SendKeys.SendWait("{ESC}");
 
+        public void ClickConfirmDeckNotReady() => SystemUtilities.Click(_config.ConquestDeckNotReadyPoint);
+
+        public void ClickConfirmDeckConfirm() => SystemUtilities.Click(_config.ConquestDeckConfirmPoint);
+
+        public void ClickLeftBlackEdgeDismiss()
+        {
+            _config.Window = SystemUtilities.GetGameWindowLocation();
+            int winW = _config.Window.Right - _config.Window.Left;
+            int winH = _config.Window.Bottom - _config.Window.Top;
+            if (winW <= 0 || winH <= 0)
+                return;
+
+            double winScaleY = winH / (double)RefHeight;
+            int sx = _config.Window.Left + (int)Math.Round(winW / 2.0 + (200 - RefCenterX) * winScaleY);
+            int sy = _config.Window.Top + (int)Math.Round(540 * winScaleY);
+            sx = Math.Clamp(sx, _config.Window.Left + 10, _config.Window.Right - 10);
+            sy = Math.Clamp(sy, _config.Window.Top + 10, _config.Window.Bottom - 10);
+
+            SystemUtilities.Click(sx, sy);
+        }
+
+        public void ClickMainMenuNav()
+        {
+            _config.Window = SystemUtilities.GetGameWindowLocation();
+            int winW = _config.Window.Right - _config.Window.Left;
+            int winH = _config.Window.Bottom - _config.Window.Top;
+            if (winW <= 0 || winH <= 0)
+                return;
+
+            double winScaleY = winH / (double)RefHeight;
+            int sx = _config.Window.Left + (int)Math.Round(winW / 2.0);
+            int sy = _config.Window.Top + (int)Math.Round(1015 * winScaleY);
+            sx = Math.Clamp(sx, _config.Window.Left + 10, _config.Window.Right - 10);
+            sy = Math.Clamp(sy, _config.Window.Top + 10, _config.Window.Bottom - 10);
+
+            SystemUtilities.Click(sx, sy);
+        }
+
+        public bool CanIdentifyConfirmDeckModal() => CanIdentifyConfirmDeckModal(out _);
+
+        public bool CanIdentifyConfirmDeckModal(out string details)
+        {
+            details = string.Empty;
+            if (!File.Exists(BotConfig.DefaultImageLocation))
+                return false;
+
+            try
+            {
+                using var bmp = new Bitmap(BotConfig.DefaultImageLocation);
+                var (leftRed, leftBlue, _) = MeasureRefBoxRatios(bmp, 780, 715, 940, 760);
+                var (rightRed, rightBlue, _) = MeasureRefBoxRatios(bmp, 980, 715, 1140, 760);
+                var (_, _, bodyDark) = MeasureRefBoxRatios(bmp, 760, 620, 1160, 690);
+
+                details = $"leftRed={leftRed:F3}, leftBlue={leftBlue:F3}, rightBlue={rightBlue:F3}, rightRed={rightRed:F3}, bodyDark={bodyDark:F3}";
+
+                return leftRed >= ConfirmModalLeftRedMin
+                    && leftBlue <= ConfirmModalLeftBlueMax
+                    && rightBlue >= ConfirmModalRightBlueMin
+                    && rightRed <= ConfirmModalRightRedMax
+                    && bodyDark >= ConfirmModalBodyDarkMin;
+            }
+            catch (Exception ex)
+            {
+                details = $"error={ex.Message}";
+                return false;
+            }
+        }
+
+        public bool TryDismissConfirmDeckModal()
+        {
+            if (!CanIdentifyConfirmDeckModal(out var details))
+                return false;
+
+            Logger.Log(_config.Localizer,
+                $"[AntiStuck] Detected Confirm Your Deck modal ({details}); clicking Not Ready at ({_config.ConquestDeckNotReadyPoint.X},{_config.ConquestDeckNotReadyPoint.Y}).",
+                _config.LogPath,
+                directWrite: true);
+            ClickConfirmDeckNotReady();
+            Thread.Sleep(1200);
+            return true;
+        }
+
+        public bool TryClickModalCloseX()
+        {
+            if (!File.Exists(BotConfig.DefaultImageLocation))
+                return false;
+
+            try
+            {
+                int closeY1080 = 1021;
+                bool detected = false;
+                double redRatio = 0;
+                double whiteRatio = 0;
+
+                using (var bmp = new Bitmap(BotConfig.DefaultImageLocation))
+                {
+                    var rect = MapRefBox(bmp.Width, bmp.Height, 926, 976, 994, 1054);
+                    if (rect.Width <= 0 || rect.Height <= 0)
+                        return false;
+
+                    var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        int byteCount = Math.Abs(data.Stride) * rect.Height;
+                        byte[] buf = new byte[byteCount];
+                        Marshal.Copy(data.Scan0, buf, 0, byteCount);
+
+                        int total = rect.Width * rect.Height;
+                        int redCount = 0;
+                        int whiteCount = 0;
+                        int minY = int.MaxValue;
+                        int maxY = -1;
+
+                        for (int y = 0; y < rect.Height; y++)
+                        {
+                            int rowOffset = y * data.Stride;
+                            for (int x = 0; x < rect.Width; x++)
+                            {
+                                int idx = rowOffset + (x * 4);
+                                byte b = buf[idx];
+                                byte g = buf[idx + 1];
+                                byte r = buf[idx + 2];
+
+                                if (r >= 150 && g <= 95 && b <= 95 && (r - Math.Max(g, b)) >= 60)
+                                {
+                                    redCount++;
+                                    int absY = rect.Top + y;
+                                    if (absY < minY) minY = absY;
+                                    if (absY > maxY) maxY = absY;
+                                }
+
+                                if (r >= 220 && g >= 220 && b >= 220)
+                                    whiteCount++;
+                            }
+                        }
+
+                        redRatio = total > 0 ? redCount / (double)total : 0;
+                        whiteRatio = total > 0 ? whiteCount / (double)total : 0;
+                        if (redRatio >= CloseXRedRatioMin && whiteRatio >= CloseXWhiteRatioMin)
+                        {
+                            detected = true;
+                            if (maxY >= minY && bmp.Height > 0)
+                            {
+                                double scaleY = bmp.Height / (double)RefHeight;
+                                closeY1080 = Math.Clamp((int)Math.Round(((minY + maxY) / 2.0) / scaleY), 995, 1035);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        bmp.UnlockBits(data);
+                    }
+                }
+
+                if (!detected)
+                    return false;
+
+                _config.Window = SystemUtilities.GetGameWindowLocation();
+                int winW = _config.Window.Right - _config.Window.Left;
+                int winH = _config.Window.Bottom - _config.Window.Top;
+                if (winW <= 0 || winH <= 0)
+                    return false;
+
+                double winScaleY = winH / (double)RefHeight;
+                int sx = _config.Window.Left + (int)Math.Round(winW / 2.0);
+                int sy = _config.Window.Top + (int)Math.Round(closeY1080 * winScaleY);
+                sx = Math.Clamp(sx, _config.Window.Left + 10, _config.Window.Right - 10);
+                sy = Math.Clamp(sy, _config.Window.Top + 10, _config.Window.Bottom - 10);
+
+                Logger.Log(_config.Localizer,
+                    $"[AntiStuck] Detected modal close X (red={redRatio:F3}, white={whiteRatio:F3}); clicking ({sx},{sy}).",
+                    _config.LogPath,
+                    directWrite: true);
+                SystemUtilities.Click(sx, sy);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static Rectangle MapRefBox(int bmpWidth, int bmpHeight, int left1080, int top1080, int right1080, int bottom1080)
+        {
+            double scaleY = bmpHeight / (double)RefHeight;
+            double centerX = bmpWidth / 2.0;
+
+            int x1 = Math.Clamp((int)Math.Round(centerX + (left1080 - RefCenterX) * scaleY), 0, Math.Max(0, bmpWidth - 1));
+            int x2 = Math.Clamp((int)Math.Round(centerX + (right1080 - RefCenterX) * scaleY), x1, bmpWidth);
+            int y1 = Math.Clamp((int)Math.Round(top1080 * scaleY), 0, Math.Max(0, bmpHeight - 1));
+            int y2 = Math.Clamp((int)Math.Round(bottom1080 * scaleY), y1, bmpHeight);
+
+            return new Rectangle(x1, y1, Math.Max(0, x2 - x1), Math.Max(0, y2 - y1));
+        }
+
+        private static (double RedRatio, double BlueRatio, double DarkRatio) MeasureRefBoxRatios(Bitmap bmp, int left1080, int top1080, int right1080, int bottom1080)
+        {
+            var rect = MapRefBox(bmp.Width, bmp.Height, left1080, top1080, right1080, bottom1080);
+            if (rect.Width <= 0 || rect.Height <= 0)
+                return (0, 0, 0);
+
+            var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int byteCount = Math.Abs(data.Stride) * rect.Height;
+                byte[] buf = new byte[byteCount];
+                Marshal.Copy(data.Scan0, buf, 0, byteCount);
+
+                int total = rect.Width * rect.Height;
+                int red = 0;
+                int blue = 0;
+                int dark = 0;
+
+                for (int y = 0; y < rect.Height; y++)
+                {
+                    int rowOffset = y * data.Stride;
+                    for (int x = 0; x < rect.Width; x++)
+                    {
+                        int idx = rowOffset + (x * 4);
+                        byte b = buf[idx];
+                        byte g = buf[idx + 1];
+                        byte r = buf[idx + 2];
+
+                        if (r >= 90 && (r - g) >= 35 && (r - b) >= 35)
+                            red++;
+                        if (b >= 100 && (b - r) >= 45)
+                            blue++;
+                        if (r < 55 && g < 55 && b < 65)
+                            dark++;
+                    }
+                }
+
+                return (red / (double)total, blue / (double)total, dark / (double)total);
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
+            }
+        }
+
         public void BlindReset()
         {
             _config.GetWindowPositions();
             var rand = new Random();
             Logger.Log(_config.Localizer, "Log_BlindReset", _config.LogPath);
+
+            // If a Confirm Your Deck modal is open, safely dismiss it via Not Ready and return immediately
+            if (TryDismissConfirmDeckModal())
+            {
+                Thread.Sleep(rand.Next(500, 750));
+                return;
+            }
+
             ResetClick();
             Thread.Sleep(rand.Next(500, 750));
             ClearError();

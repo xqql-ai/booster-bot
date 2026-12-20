@@ -145,67 +145,85 @@ namespace BoosterBot
             }
         }
 
-        private bool DetermineLoopEntryPoint(int attempts = 0)
+        private bool DetermineLoopEntryPoint()
         {
-            Log("Log_LoopEntryPoint");
-            var state = _game.DetermineConquestGameState();
+            int attempts = 0;
+            int recoveryCycle = 0;
 
-            switch (state)
+            while (true)
             {
-                case GameState.MAIN_MENU:
-                    Log("Conquest_Log_DetectedMain");
-                    Run();
-                    return true;
-                case GameState.RECONNECT_TO_GAME:
-                    Log("Log_DetectedReconnect");
-                    _game.ClickPlay();
-                    Thread.Sleep(4000);
-                    return PlayMatch();
-                case GameState.MID_MATCH:
-                    Log("Log_DetectedActiveMatch");
-                    return PlayMatch();
-                case GameState.CONQUEST_LOBBY_PG:
-                case GameState.CONQUEST_LOBBY_SILVER:
-                case GameState.CONQUEST_LOBBY_GOLD:
-                case GameState.CONQUEST_LOBBY_INFINITE:
-                    Log("Conquest_Log_DetectedLobby");
-                    SelectLobby();
-                    return StartMatch();
-                case GameState.CONQUEST_PREMATCH:
-                    Log("Conquest_Log_DetectedPrematch");
-                    return StartMatch();
-                case GameState.CONQUEST_MATCHMAKING:
-                    Log("Log_DetectedMatchmaking");
-                    return WaitForMatchmaking();
-                case GameState.CONQUEST_MATCH:
-                    Log("Conquest_Log_DetectedActiveMatch");
-                    return PlayMatch();
-                case GameState.CONQUEST_ROUND_END:
-                    Log("Conquest_Log_DetectedRoundEnd");
-                    return ProgressRound();
-                case GameState.CONQUEST_MATCH_END:
-                case GameState.CONQUEST_MATCH_END_REWARDS:
-                    Log("Conquest_Log_DetectedMatchEnd");
-                    return ExitMatch();
-                case GameState.CONQUEST_POSTMATCH_LOSS_SCREEN:
-                case GameState.CONQUEST_POSTMATCH_WIN_CONTINUE:
-                case GameState.CONQUEST_POSTMATCH_WIN_TICKET:
-                    Log("Conquest_Log_PostMatch");
-                    return AcceptResult();
-                default:
-                    if (attempts < 5)
-                    {
-                        _game.BlindReset();
-                        return DetermineLoopEntryPoint(attempts + 1);
-                    }
+                CheckForPause();
+                Log("Log_LoopEntryPoint");
+                var state = _game.DetermineConquestGameState();
 
-                    Log("Log_LostBot");
-                    Log("Log_LostBot_Restart");
-                    Console.WriteLine();
-                    Log("Menu_PressKeyToExit");
-                    Console.ReadKey();
-                    Environment.Exit(0);
-                    return false;
+                if (state != GameState.UNKNOWN)
+                {
+                    if (recoveryCycle > 0)
+                    {
+                        Logger.Log(_config.Localizer,
+                            $"[AntiStuck] Recovered valid Conquest state ({state}) after {recoveryCycle} escalated recovery cycle(s). Resetting backoff.",
+                            _logPath,
+                            directWrite: true);
+                        recoveryCycle = 0;
+                    }
+                    attempts = 0;
+                }
+
+                switch (state)
+                {
+                    case GameState.MAIN_MENU:
+                        Log("Conquest_Log_DetectedMain");
+                        Run();
+                        return true;
+                    case GameState.RECONNECT_TO_GAME:
+                        Log("Log_DetectedReconnect");
+                        _game.ClickPlay();
+                        Thread.Sleep(4000);
+                        return PlayMatch();
+                    case GameState.MID_MATCH:
+                        Log("Log_DetectedActiveMatch");
+                        return PlayMatch();
+                    case GameState.CONQUEST_LOBBY_PG:
+                    case GameState.CONQUEST_LOBBY_SILVER:
+                    case GameState.CONQUEST_LOBBY_GOLD:
+                    case GameState.CONQUEST_LOBBY_INFINITE:
+                        Log("Conquest_Log_DetectedLobby");
+                        SelectLobby();
+                        return StartMatch();
+                    case GameState.CONQUEST_PREMATCH:
+                        Log("Conquest_Log_DetectedPrematch");
+                        return StartMatch();
+                    case GameState.CONQUEST_MATCHMAKING:
+                        Log("Log_DetectedMatchmaking");
+                        return WaitForMatchmaking();
+                    case GameState.CONQUEST_MATCH:
+                        Log("Conquest_Log_DetectedActiveMatch");
+                        return PlayMatch();
+                    case GameState.CONQUEST_ROUND_END:
+                        Log("Conquest_Log_DetectedRoundEnd");
+                        return ProgressRound();
+                    case GameState.CONQUEST_MATCH_END:
+                    case GameState.CONQUEST_MATCH_END_REWARDS:
+                        Log("Conquest_Log_DetectedMatchEnd");
+                        return ExitMatch();
+                    case GameState.CONQUEST_POSTMATCH_LOSS_SCREEN:
+                    case GameState.CONQUEST_POSTMATCH_WIN_CONTINUE:
+                    case GameState.CONQUEST_POSTMATCH_WIN_TICKET:
+                        Log("Conquest_Log_PostMatch");
+                        return AcceptResult();
+                    default:
+                        if (attempts < 5)
+                        {
+                            attempts++;
+                            _game.BlindReset();
+                        }
+                        else
+                        {
+                            attempts = 0;
+                            recoveryCycle = PerformEscalatedRecovery(recoveryCycle);
+                        }
+                        break;
+                }
             }
         }
 
@@ -350,8 +368,37 @@ namespace BoosterBot
             Thread.Sleep(1000);
 
             Log("Conquest_Log_ConfirmDeck");
-            SystemUtilities.Click(_config.Window.Left + _config.Center + _config.Scale(100), _config.Window.Bottom - _config.Scale(345));
-            Thread.Sleep(2000);
+            _config.GetWindowPositions();
+            _game.ClickConfirmDeckConfirm();
+            Thread.Sleep(1500);
+
+            // Verify Confirm Your Deck modal closed; if still open due to animation/network lag, retry Confirm once
+            _config.GetWindowPositions();
+            if (_game.CanIdentifyConfirmDeckModal(out var confirmModalInfo))
+            {
+                Logger.Log(_config.Localizer,
+                    $"[AntiStuck] Confirm Your Deck modal still visible after first Confirm click ({confirmModalInfo}); retrying Confirm once.",
+                    _logPath,
+                    directWrite: true);
+                _game.ClickConfirmDeckConfirm();
+                Thread.Sleep(2000);
+
+                _config.GetWindowPositions();
+                if (_game.CanIdentifyConfirmDeckModal(out var stillOpenInfo))
+                {
+                    Logger.Log(_config.Localizer,
+                        $"[AntiStuck] Confirm Your Deck modal still open after Confirm retry ({stillOpenInfo}); clicking Not Ready to recover.",
+                        _logPath,
+                        directWrite: true);
+                    _game.ClickConfirmDeckNotReady();
+                    Thread.Sleep(1500);
+                    return false;
+                }
+            }
+            else
+            {
+                Thread.Sleep(500);
+            }
 
             return WaitForMatchmaking();
         }

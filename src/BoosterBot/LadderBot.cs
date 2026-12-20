@@ -70,53 +70,71 @@ namespace BoosterBot
             }
         }
 
-        private bool DetermineLoopEntryPoint(int attempts = 0)
+        private bool DetermineLoopEntryPoint()
         {
-            Log("Log_LoopEntryPoint");
-            var state = _game.DetermineLadderGameState();
+            int attempts = 0;
+            int recoveryCycle = 0;
 
-            switch (state)
+            while (true)
             {
-                case GameState.MAIN_MENU:
-                    Log("Log_DetectedMainMenu");
-                    StartMatch();
-                    return true;
-                case GameState.RECONNECT_TO_GAME:
-                    Log("Log_DetectedReconnect");
-                    _game.ClickPlay();
-                    Thread.Sleep(4000);
-                    return PlayMatch();
-                case GameState.MID_MATCH:
-                    Log("Log_DetectedActiveMatch");
-                    return StartMatch();
-                case GameState.LADDER_MATCHMAKING:
-                    Log("Log_DetectedMatchmaking");
-                    return WaitForMatchmaking();
-                case GameState.LADDER_MATCH:
-                    Log("Log_DetectedActiveMatch");
-                    return PlayMatch();
-                case GameState.LADDER_MATCH_END:
-                case GameState.LADDER_MATCH_END_REWARDS:
-                    Log("Log_DetectedMatchEnd");
-                    return ExitMatch();
-                case GameState.CONQUEST_LOBBY_PG:
-                    Log("Log_Ladder_DetectedConquest");
-                    _game.ResetMenu();
-                    return StartMatch();
-                default:
-                    if (attempts < 5)
-                    {
-                        _game.BlindReset();
-                        return DetermineLoopEntryPoint(attempts + 1);
-                    }
+                CheckForPause();
+                Log("Log_LoopEntryPoint");
+                var state = _game.DetermineLadderGameState();
 
-                    Log("Log_LostBot");
-                    Log("Log_LostBot_Restart");
-                    Console.WriteLine();
-                    Log("Menu_PressKeyToExit");
-                    Console.ReadKey();
-                    Environment.Exit(0);
-                    return false;
+                if (state != GameState.UNKNOWN)
+                {
+                    if (recoveryCycle > 0)
+                    {
+                        Logger.Log(_config.Localizer,
+                            $"[AntiStuck] Recovered valid Ladder state ({state}) after {recoveryCycle} escalated recovery cycle(s). Resetting backoff.",
+                            _logPath,
+                            directWrite: true);
+                        recoveryCycle = 0;
+                    }
+                    attempts = 0;
+                }
+
+                switch (state)
+                {
+                    case GameState.MAIN_MENU:
+                        Log("Log_DetectedMainMenu");
+                        StartMatch();
+                        return true;
+                    case GameState.RECONNECT_TO_GAME:
+                        Log("Log_DetectedReconnect");
+                        _game.ClickPlay();
+                        Thread.Sleep(4000);
+                        return PlayMatch();
+                    case GameState.MID_MATCH:
+                        Log("Log_DetectedActiveMatch");
+                        return StartMatch();
+                    case GameState.LADDER_MATCHMAKING:
+                        Log("Log_DetectedMatchmaking");
+                        return WaitForMatchmaking();
+                    case GameState.LADDER_MATCH:
+                        Log("Log_DetectedActiveMatch");
+                        return PlayMatch();
+                    case GameState.LADDER_MATCH_END:
+                    case GameState.LADDER_MATCH_END_REWARDS:
+                        Log("Log_DetectedMatchEnd");
+                        return ExitMatch();
+                    case GameState.CONQUEST_LOBBY_PG:
+                        Log("Log_Ladder_DetectedConquest");
+                        _game.ResetMenu();
+                        return StartMatch();
+                    default:
+                        if (attempts < 5)
+                        {
+                            attempts++;
+                            _game.BlindReset();
+                        }
+                        else
+                        {
+                            attempts = 0;
+                            recoveryCycle = PerformEscalatedRecovery(recoveryCycle);
+                        }
+                        break;
+                }
             }
         }
 

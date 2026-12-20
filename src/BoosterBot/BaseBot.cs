@@ -89,5 +89,76 @@ namespace BoosterBot
             if (paused)
                 Logger.Log(_config.Localizer, "Log_BotResuming", _logPath);
         }
+
+        protected void SleepWithPauseCheck(int totalMs)
+        {
+            const int stepMs = 250;
+            int remaining = totalMs;
+            while (remaining > 0)
+            {
+                CheckForPause();
+                int chunk = Math.Min(stepMs, remaining);
+                Thread.Sleep(chunk);
+                remaining -= chunk;
+            }
+        }
+
+        protected int PerformEscalatedRecovery(int recoveryCycle)
+        {
+            int nextCycle = recoveryCycle + 1;
+            int backoffSeconds = nextCycle switch
+            {
+                1 => 15,
+                2 => 30,
+                _ => 60
+            };
+
+            Logger.Log(_config.Localizer,
+                $"[AntiStuck] Unable to identify game state after 5 blind resets (recovery cycle #{nextCycle}). Running escalated recovery sequence (Ctrl+Alt+P to pause, Ctrl+Alt+Q or Ctrl+C to exit).",
+                _logPath,
+                directWrite: true);
+
+            CheckForPause();
+            _config.GetWindowPositions();
+
+            // 1. Safely dismiss Confirm Your Deck modal via Not Ready if detected
+            if (_game.TryDismissConfirmDeckModal())
+            {
+                SleepWithPauseCheck(500);
+                _config.GetWindowPositions();
+                if (!_game.CanIdentifyConfirmDeckModal())
+                {
+                    Logger.Log(_config.Localizer,
+                        "[AntiStuck] Confirm Your Deck modal dismissed during escalated recovery; resuming state detection immediately.",
+                        _logPath,
+                        directWrite: true);
+                    return nextCycle;
+                }
+            }
+
+            // 2. Click bottom-center modal close X if present
+            if (_game.TryClickModalCloseX())
+                SleepWithPauseCheck(1200);
+
+            // 3. Click left black edge to dismiss full-screen overlays/popups
+            _game.ClickLeftBlackEdgeDismiss();
+            SleepWithPauseCheck(800);
+
+            // 4. Send ESC as a gentle modal dismiss
+            _game.PressEscKey();
+            SleepWithPauseCheck(800);
+
+            // 5. Click bottom-center MAIN nav tab to return to main menu
+            _game.ClickMainMenuNav();
+            SleepWithPauseCheck(1500);
+
+            Logger.Log(_config.Localizer,
+                $"[AntiStuck] Escalated recovery cycle #{nextCycle} finished. Backing off {backoffSeconds}s before retrying state detection...",
+                _logPath,
+                directWrite: true);
+            SleepWithPauseCheck(backoffSeconds * 1000);
+
+            return nextCycle;
+        }
     }
 }

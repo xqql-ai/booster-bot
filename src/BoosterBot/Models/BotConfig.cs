@@ -175,6 +175,8 @@ namespace BoosterBot
         public Point RetreatConfirmPoint { get; set; }
 		public Point ConcedePoint { get; set; }
 		public Point ConcedeConfirmPoint { get; set; }
+        public Point ConquestDeckNotReadyPoint { get; set; }
+        public Point ConquestDeckConfirmPoint { get; set; }
         public Point LaneColorPoint1 { get; set; }
         public Point LaneColorPoint2 { get; set; }
         public Point LaneColorPoint3 { get; set; }
@@ -380,6 +382,21 @@ namespace BoosterBot
 				X = Window.Left + Center + Scale(100),
 				Y = Window.Bottom - Scale(280)
 			};
+
+            // Calibrated on 1920x1080 EN Confirm Your Deck modal:
+            // Not Ready (red, left): X=[770..954], Y=[710..769], center=(862, 740)
+            // Confirm (blue, right): X=[965..1150], Y=[710..769], center=(1058, 740)
+            ConquestDeckNotReadyPoint = new Point
+            {
+                X = Window.Left + Center - Scale(98),
+                Y = Window.Bottom - Scale(340)
+            };
+
+            ConquestDeckConfirmPoint = new Point
+            {
+                X = Window.Left + Center + Scale(98),
+                Y = Window.Bottom - Scale(340)
+            };
 		}
 	}
 }
