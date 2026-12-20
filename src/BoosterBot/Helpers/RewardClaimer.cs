@@ -111,10 +111,16 @@ namespace BoosterBot.Helpers
         private const double ShopCreditsCardCyanMin = 0.08;
         private const double ShopCooldownRedRatioMin = 0.20;
 
-        private const double SeasonPassGlowMin = 0.09;
-        private const double SeasonPassBottomGlowMin = 0.08;
-        private const int SeasonPassPadlockWhiteMax = 180;
-        private const int MaxSeasonPassClaims = 5;
+        private const double SeasonPassGlowMin = 0.25;
+        private const double SeasonPassTopGlowMin = 0.25;
+        private const double SeasonPassBottomGlowMin = 0.25;
+        private const int SeasonPassPadlockWhiteMax = 75;
+        private const int MaxSeasonPassClaims = 10;
+        private const int MaxSeasonPassScrollPages = 3;
+        private const int SeasonPassScrollX = 1240;
+        private const int SeasonPassScrollY = 560;
+        private const int SeasonPassScrollNotchesPerPage = 5;
+        private const int MouseWheelDeltaDown = -120;
 
         private const int MaxActiveBounties = 3;
         private const int MaxAllianceRewardClaimsPerModal = 5;
@@ -661,8 +667,11 @@ namespace BoosterBot.Helpers
             }
 
             int claimed = 0;
-            for (int iteration = 1; iteration <= MaxSeasonPassClaims; iteration++)
+            int scrollPages = 0;
+            int scanIndex = 0;
+            while (claimed < MaxSeasonPassClaims)
             {
+                scanIndex++;
                 WaitIfPaused();
                 frame = CaptureFrame();
                 if (!TryFindCloseXButton(frame, out _))
@@ -674,18 +683,31 @@ namespace BoosterBot.Helpers
                 var candidate = FindBestSeasonPassFreeCell(frame);
                 if (!candidate.Found)
                 {
-                    Log($"Season Pass scan #{iteration}: no unlocked highlighted free cell detected on right track (bestGlow={candidate.CyanGlow:P1}, bestBot={candidate.BottomGlow:P1}, lockWhitePx={candidate.LockWhitePx}).");
-                    break;
+                    Log($"Season Pass scan #{scanIndex} (page {scrollPages}/{MaxSeasonPassScrollPages}): no unlocked highlighted free cell detected on right track (bestGlow={candidate.Glow:P1}, bestTop={candidate.TopGlow:P1}, bestBot={candidate.BottomGlow:P1}, lockWhitePx={candidate.LockWhitePx}).");
+
+                    if (scrollPages >= MaxSeasonPassScrollPages)
+                        break;
+
+                    scrollPages++;
+                    Scroll1080(
+                        SeasonPassScrollX,
+                        SeasonPassScrollY,
+                        MouseWheelDeltaDown,
+                        SeasonPassScrollNotchesPerPage,
+                        ClaimScreen.SeasonPass,
+                        $"Scroll Season Pass right track down (page {scrollPages}/{MaxSeasonPassScrollPages})");
+                    SleepWithPauseCheck(700);
+                    continue;
                 }
 
-                int clickY = Math.Clamp(candidate.CenterY, 195, 935);
-                Log($"Season Pass scan #{iteration}: claiming free track reward at (1240, {clickY}) [topY={candidate.TopY}, cyanGlow={candidate.CyanGlow:P1}, botGlow={candidate.BottomGlow:P1}, lockWhitePx={candidate.LockWhitePx}].");
+                int clickY = Math.Clamp(candidate.CenterY, 195, 945);
+                Log($"Season Pass scan #{scanIndex} (page {scrollPages}/{MaxSeasonPassScrollPages}): claiming free track reward #{claimed + 1} at (1240, {clickY}) [topY={candidate.TopY}, glow={candidate.Glow:P1}, topGlow={candidate.TopGlow:P1}, botGlow={candidate.BottomGlow:P1}, lockWhitePx={candidate.LockWhitePx}].");
 
-                Click1080(1240, clickY, ClaimScreen.SeasonPass, $"Claim Season Pass free reward #{iteration}");
+                Click1080(1240, clickY, ClaimScreen.SeasonPass, $"Claim Season Pass free reward #{claimed + 1}");
                 claimed++;
                 SleepWithPauseCheck(1800);
 
-                DismissRewardPopup($"Dismiss Season Pass reward #{iteration}");
+                DismissRewardPopup($"Dismiss Season Pass reward #{claimed}");
                 SleepWithPauseCheck(600);
             }
 
@@ -1598,44 +1620,52 @@ namespace BoosterBot.Helpers
             return true;
         }
 
-        private (bool Found, int TopY, int CenterY, double CyanGlow, double BottomGlow, int LockWhitePx) FindBestSeasonPassFreeCell(RgbFrame frame)
+        private (bool Found, int TopY, int CenterY, double Glow, double TopGlow, double BottomGlow, int LockWhitePx) FindBestSeasonPassFreeCell(RgbFrame frame)
         {
             bool found = false;
             int bestTopY = 0;
             double bestScore = -1.0;
-            double bestCyanGlow = 0.0;
+            double bestGlow = 0.0;
+            double bestTopGlow = 0.0;
             double bestBotGlow = 0.0;
             int bestLockWhite = 0;
 
-            double maxCyan = 0.0;
+            double maxGlow = 0.0;
+            double maxTop = 0.0;
             double maxBot = 0.0;
-            int maxCyanLockWhite = 0;
+            int maxGlowLockWhite = 0;
 
-            // Scan ONLY right reward track (X: 1120..1355, Y: 180..950); strictly avoid left side (X < 1080)
-            for (int y = 180; y <= 830; y += 10)
+            // Scan ONLY right reward cell interior (X: 1185..1355, excluding tier hexagon at X: 1120..1180); strictly avoid left paid panel (X < 1080).
+            // Y extends to 850 (cell 850..970) so bottom-edge claimable tiers (e.g. Tier 29 at Y=840..965) are cleanly detected.
+            for (int y = 180; y <= 850; y += 10)
             {
-                var glowStats = frame.CountMatchingPixels(new Box1080(1120, y, 1355, y + 120), IsSeasonPassCyanGlow);
-                var botStats = frame.CountMatchingPixels(new Box1080(1120, y + 98, 1355, y + 120), IsSeasonPassCyanGlow);
-                var lockStats = frame.CountMatchingPixels(new Box1080(1135, y + 60, 1190, y + 120), IsPureWhite);
+                var glowStats = frame.CountMatchingPixels(new Box1080(1185, y, 1355, y + 120), IsSeasonPassGlow);
+                var topStats = frame.CountMatchingPixels(new Box1080(1185, y, 1355, y + 22), IsSeasonPassGlow);
+                var botStats = frame.CountMatchingPixels(new Box1080(1185, y + 98, 1355, y + 120), IsSeasonPassGlow);
+                // White padlock sits at X: 1180..1210, Y: y+55..y+105 (~146-150 white px on locked tiers vs 0 px on unlocked FREE tiers).
+                var lockStats = frame.CountMatchingPixels(new Box1080(1180, y + 55, 1210, y + 105), IsPureWhite);
 
-                if (glowStats.Ratio > maxCyan)
+                if (glowStats.Ratio > maxGlow)
                 {
-                    maxCyan = glowStats.Ratio;
+                    maxGlow = glowStats.Ratio;
+                    maxTop = topStats.Ratio;
                     maxBot = botStats.Ratio;
-                    maxCyanLockWhite = lockStats.Matches;
+                    maxGlowLockWhite = lockStats.Matches;
                 }
 
                 if (glowStats.Ratio >= SeasonPassGlowMin &&
+                    topStats.Ratio >= SeasonPassTopGlowMin &&
                     botStats.Ratio >= SeasonPassBottomGlowMin &&
                     lockStats.Matches < SeasonPassPadlockWhiteMax)
                 {
-                    double score = glowStats.Ratio + botStats.Ratio;
+                    double score = glowStats.Ratio + topStats.Ratio + botStats.Ratio;
                     if (score > bestScore)
                     {
                         found = true;
                         bestScore = score;
                         bestTopY = y;
-                        bestCyanGlow = glowStats.Ratio;
+                        bestGlow = glowStats.Ratio;
+                        bestTopGlow = topStats.Ratio;
                         bestBotGlow = botStats.Ratio;
                         bestLockWhite = lockStats.Matches;
                     }
@@ -1643,9 +1673,9 @@ namespace BoosterBot.Helpers
             }
 
             if (!found)
-                return (false, 0, 0, maxCyan, maxBot, maxCyanLockWhite);
+                return (false, 0, 0, maxGlow, maxTop, maxBot, maxGlowLockWhite);
 
-            return (true, bestTopY, bestTopY + 60, bestCyanGlow, bestBotGlow, bestLockWhite);
+            return (true, bestTopY, bestTopY + 60, bestGlow, bestTopGlow, bestBotGlow, bestLockWhite);
         }
 
         private (bool Confirmed, double AnchorCyan, double CardCyan) VerifyShopCreditsSection(RgbFrame frame)
@@ -1770,6 +1800,28 @@ namespace BoosterBot.Helpers
 
             Log($"Click [{screen}] {reason}: ref=({x1080},{y1080}) -> screen=({sx},{sy})");
             SystemUtilities.Click(sx, sy);
+        }
+
+        private void Scroll1080(int x1080, int y1080, int wheelDelta, int steps, ClaimScreen screen, string reason)
+        {
+            WaitIfPaused();
+            AssertSafeClickTarget(x1080, y1080, screen, reason);
+
+            _config.Window = SystemUtilities.GetGameWindowLocation();
+            int winW = _config.Window.Right - _config.Window.Left;
+            int winH = _config.Window.Bottom - _config.Window.Top;
+            if (winW <= 0 || winH <= 0)
+                throw new InvalidOperationException($"Invalid game window dimensions: {winW}x{winH}");
+
+            double winScaleY = winH / (double)RefHeight;
+            int sx = _config.Window.Left + (int)Math.Round(winW / 2.0 + (x1080 - RefCenterX) * winScaleY);
+            int sy = _config.Window.Top + (int)Math.Round(y1080 * winScaleY);
+
+            sx = Math.Clamp(sx, _config.Window.Left + 5, _config.Window.Right - 5);
+            sy = Math.Clamp(sy, _config.Window.Top + 5, _config.Window.Bottom - 5);
+
+            Log($"Scroll [{screen}] {reason}: ref=({x1080},{y1080}) -> screen=({sx},{sy}), delta={wheelDelta}x{steps}");
+            SystemUtilities.ScrollWheel(sx, sy, wheelDelta, steps);
         }
 
         private static void AssertSafeClickTarget(int x1080, int y1080, ClaimScreen screen, string reason)
@@ -1942,5 +1994,11 @@ namespace BoosterBot.Helpers
 
         private static bool IsSeasonPassCyanGlow(byte r, byte g, byte b)
             => b >= 190 && g >= 145 && (b - r) >= 60;
+
+        private static bool IsSeasonPassPurpleGlow(byte r, byte g, byte b)
+            => b >= 155 && r >= 95 && (b - g) >= 40 && (r - g) >= 15;
+
+        private static bool IsSeasonPassGlow(byte r, byte g, byte b)
+            => IsSeasonPassPurpleGlow(r, g, b) || IsSeasonPassCyanGlow(r, g, b);
     }
 }

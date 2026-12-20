@@ -36,7 +36,8 @@ internal class SystemUtilities
         MOVE = 0x00000001,
         ABSOLUTE = 0x00008000,
         RIGHTDOWN = 0x00000008,
-        RIGHTUP = 0x00000010
+        RIGHTUP = 0x00000010,
+        WHEEL = 0x00000800
     }
 
     /// <summary>
@@ -52,6 +53,22 @@ internal class SystemUtilities
     }
 
     public static void Click(System.Drawing.Point pnt) => Click(pnt.X, pnt.Y);
+
+    /// <summary>
+    /// Moves cursor to (x, y) and sends vertical mouse wheel scroll events.
+    /// Negative wheelDelta scrolls down (e.g. -120 per notch).
+    /// </summary>
+    public static void ScrollWheel(int x, int y, int wheelDelta, int steps = 1, int stepDelayMs = 60)
+    {
+        Cursor.Position = new Point(x, y);
+        Thread.Sleep(50);
+        int count = Math.Max(1, steps);
+        for (int i = 0; i < count; i++)
+        {
+            mouse_event((int)MouseEventFlags.WHEEL, 0, 0, wheelDelta, 0);
+            Thread.Sleep(stepDelayMs);
+        }
+    }
 
     /// <summary>
     /// Used to simulate a swipe from one point to another on the screen.
