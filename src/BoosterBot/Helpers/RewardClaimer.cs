@@ -32,6 +32,12 @@ namespace BoosterBot.Helpers
         private const int MainAllianceX = 1280;
         private const int MainAllianceY = 1005;
 
+        private const int MainInboxX = 1180;
+        private const int MainInboxY = 46;
+
+        private const int InboxTabX = 688;
+        private const int InboxTabY = 92;
+
         private const int BottomMainX = 960;
         private const int BottomMainY = 1015;
 
@@ -112,6 +118,8 @@ namespace BoosterBot.Helpers
 
         private const int MaxActiveBounties = 3;
         private const int MaxAllianceRewardClaimsPerModal = 5;
+        private const int InboxBadgeMinPixels = 40;
+        private const int MaxInboxMailClaims = 10;
 
         private static readonly Regex ProgressFractionRegex = new(@"(\d+)\s*/\s*(\d+)", RegexOptions.Compiled);
         private static readonly Regex PointsRegex = new(@"(\d+)\s*p[o0a]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -126,6 +134,7 @@ namespace BoosterBot.Helpers
             Alliance,
             AllianceBountyBoard,
             AllianceRewards,
+            Inbox,
             DismissOverlay
         }
 
@@ -270,7 +279,7 @@ namespace BoosterBot.Helpers
                 return false;
             }
 
-            Log($"Starting auto-claim cycle (interval={_config.ClaimIntervalMinutes}m, daily={_config.ClaimDailyMissions}, weekly={_config.ClaimWeeklyChests}, seasonMissions={_config.ClaimSeasonMissions}, shop={_config.ClaimShopFreeCredits}, seasonPass={_config.ClaimSeasonPass}, allianceBounties={_config.ClaimAllianceBounties}, allianceRewards={_config.ClaimAllianceRewards}, winOcr={_ocr.IsAvailable}).");
+            Log($"Starting auto-claim cycle (interval={_config.ClaimIntervalMinutes}m, daily={_config.ClaimDailyMissions}, weekly={_config.ClaimWeeklyChests}, seasonMissions={_config.ClaimSeasonMissions}, shop={_config.ClaimShopFreeCredits}, seasonPass={_config.ClaimSeasonPass}, allianceBounties={_config.ClaimAllianceBounties}, allianceRewards={_config.ClaimAllianceRewards}, inbox={_config.ClaimInboxRewards}, winOcr={_ocr.IsAvailable}).");
 
             int dailyClaimed = 0;
             int weeklyTapped = 0;
@@ -280,15 +289,17 @@ namespace BoosterBot.Helpers
             int allianceBountiesClaimed = 0;
             int allianceBountiesGrabbed = 0;
             int allianceRewardsClaimed = 0;
+            int inboxClaimed = 0;
 
             try
             {
                 var mainFrame = CaptureFrame();
                 int missionsBadge = CountNotificationRed(mainFrame, new Box1080(1155, 68, 1202, 106));
                 int shopBadge = CountNotificationRed(mainFrame, new Box1080(690, 955, 735, 1000));
-                int seasonPassBadge = CountNotificationRed(mainFrame, new Box1080(855, 68, 902, 106));
+                int seasonPassBadge = CountNotificationRed(mainFrame, new Box1080(720, 68, 770, 106));
                 int allianceBadge = CountNotificationRed(mainFrame, new Box1080(1310, 930, 1366, 995));
-                Log($"Main menu badges -> MissionsRedPx={missionsBadge}, ShopRedPx={shopBadge}, SeasonPassRedPx={seasonPassBadge}, AllianceRedPx={allianceBadge}.");
+                int inboxBadge = CountNotificationRed(mainFrame, new Box1080(1145, 22, 1205, 65));
+                Log($"Main menu badges -> MissionsRedPx={missionsBadge}, ShopRedPx={shopBadge}, SeasonPassRedPx={seasonPassBadge}, AllianceRedPx={allianceBadge}, InboxRedPx={inboxBadge}.");
             }
             catch (Exception ex)
             {
@@ -359,7 +370,23 @@ namespace BoosterBot.Helpers
                 }
             }
 
-            Log($"Auto-claim cycle finished: dailyClaimed={dailyClaimed}, weeklyChestsTapped={weeklyTapped}, seasonMissionsClaimed={seasonMissionsClaimed}, shopCreditsClaimed={shopClaimed}, seasonPassClaimed={seasonPassClaimed}, allianceBountiesClaimed={allianceBountiesClaimed}, allianceBountiesGrabbed={allianceBountiesGrabbed}, allianceRewardsClaimed={allianceRewardsClaimed}.");
+            if (_config.ClaimInboxRewards)
+            {
+                try
+                {
+                    inboxClaimed = ClaimInboxRewards();
+                }
+                catch (Exception ex)
+                {
+                    Log($"Inbox step error: {ex.Message}");
+                }
+                finally
+                {
+                    EnsureOnMainMenu("after Inbox");
+                }
+            }
+
+            Log($"Auto-claim cycle finished: dailyClaimed={dailyClaimed}, weeklyChestsTapped={weeklyTapped}, seasonMissionsClaimed={seasonMissionsClaimed}, shopCreditsClaimed={shopClaimed}, seasonPassClaimed={seasonPassClaimed}, allianceBountiesClaimed={allianceBountiesClaimed}, allianceBountiesGrabbed={allianceBountiesGrabbed}, allianceRewardsClaimed={allianceRewardsClaimed}, inboxClaimed={inboxClaimed}.");
             return true;
         }
 
@@ -615,7 +642,7 @@ namespace BoosterBot.Helpers
             }
 
             var mainFrame = CaptureFrame();
-            int spRedPx = CountNotificationRed(mainFrame, new Box1080(855, 68, 902, 106));
+            int spRedPx = CountNotificationRed(mainFrame, new Box1080(720, 68, 770, 106));
             if (spRedPx < RedBadgeMinPixels)
             {
                 Log($"Season Pass: no red notification badge detected (redPx={spRedPx} < {RedBadgeMinPixels}); skipping without entering.");
@@ -995,6 +1022,10 @@ namespace BoosterBot.Helpers
                 OcrWordHit? claimHit = null;
                 foreach (var hit in words)
                 {
+                    if (hit.Text.Equals("CLAIMED", StringComparison.OrdinalIgnoreCase) ||
+                        hit.LineText.Contains("CLAIMED", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
                     bool isClaimWord =
                         string.Equals(hit.Text, "CLAIM", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(hit.Text, "COLLECT", StringComparison.OrdinalIgnoreCase) ||
@@ -1287,11 +1318,11 @@ namespace BoosterBot.Helpers
             double maxObservedTop = 0.0;
             double maxObservedBot = 0.0;
 
-            // Scan Season/Chapter tab content area (X: 760..1160, Y: 180..950) for bright pink-lavender glowing claimable cards
-            for (int y = 180; y <= 850; y += 4)
+            // Scan Season/Chapter tab content area (X: 760..1160, Y: 180..950) for bright pink-lavender or cyan glowing claimable cards
+            for (int y = 180; y <= 845; y += 4)
             {
-                var topStats = frame.CountMatchingPixels(new Box1080(760, y, 1160, y + 12), IsSeasonMissionBrightPink);
-                var botStats = frame.CountMatchingPixels(new Box1080(760, y + 82, 1160, y + 100), IsSeasonMissionBrightPink);
+                var topStats = frame.CountMatchingPixels(new Box1080(760, y, 1160, y + 14), IsSeasonMissionGlow);
+                var botStats = frame.CountMatchingPixels(new Box1080(760, y + 76, 1160, y + 102), IsSeasonMissionGlow);
 
                 if (topStats.Ratio > maxObservedTop) maxObservedTop = topStats.Ratio;
                 if (botStats.Ratio > maxObservedBot) maxObservedBot = botStats.Ratio;
@@ -1313,7 +1344,258 @@ namespace BoosterBot.Helpers
             if (!found)
                 return (false, 0, 0, maxObservedTop, maxObservedBot);
 
-            return (true, bestTopY, bestTopY + 49, bestTopGlow, bestBotGlow);
+            return (true, bestTopY, bestTopY + 46, bestTopGlow, bestBotGlow);
+        }
+
+        private int ClaimInboxRewards()
+        {
+            if (!EnsureOnMainMenu("before Inbox"))
+            {
+                Log("Inbox: not on main menu, skipping.");
+                return 0;
+            }
+
+            var mainFrame = CaptureFrame();
+            int badgeRedPx = CountNotificationRed(mainFrame, new Box1080(1145, 22, 1205, 65));
+            if (badgeRedPx < InboxBadgeMinPixels)
+            {
+                Log($"Inbox: no red notification badge detected (redPx={badgeRedPx} < {InboxBadgeMinPixels}); skipping without entering.");
+                return 0;
+            }
+
+            Log($"Inbox: red notification badge detected (redPx={badgeRedPx} >= {InboxBadgeMinPixels}); opening News/Inbox at ({MainInboxX}, {MainInboxY}).");
+            if (!OpenInboxListModal())
+                return 0;
+
+            int claimed = 0;
+            int lastDotY = -100;
+            int sameDotAttempts = 0;
+
+            for (int iteration = 1; iteration <= MaxInboxMailClaims; iteration++)
+            {
+                WaitIfPaused();
+                var frame = CaptureFrame();
+                if (!TryFindCloseXButton(frame, out _))
+                {
+                    Log($"Inbox scan #{iteration}: modal not open, checking if unread mail remains.");
+                    if (!IsOnMainMenu())
+                        break;
+
+                    var recheck = CaptureFrame();
+                    int remBadge = CountNotificationRed(recheck, new Box1080(1145, 22, 1205, 65));
+                    if (remBadge < InboxBadgeMinPixels || !OpenInboxListModal())
+                        break;
+
+                    frame = CaptureFrame();
+                }
+
+                // Ensure we are on the INBOX list tab (not stuck on NEWS/COMMUNITY)
+                if (!IsOnInboxListScreen(frame))
+                {
+                    Click1080(InboxTabX, InboxTabY, ClaimScreen.Inbox, "Switch to INBOX tab");
+                    SleepWithPauseCheck(1200);
+                    frame = CaptureFrame();
+                }
+
+                if (!TryFindUnreadInboxMailDot(frame, out int dotY, out int dotRedPx))
+                {
+                    Log($"Inbox scan #{iteration}: no unread mail red dot remaining.");
+                    break;
+                }
+
+                if (Math.Abs(dotY - lastDotY) <= 18)
+                {
+                    sameDotAttempts++;
+                    if (sameDotAttempts >= 2)
+                    {
+                        Log($"Inbox scan #{iteration}: unread dot at Y={dotY} did not clear after retry; stopping safely to avoid loop.");
+                        break;
+                    }
+                }
+                else
+                {
+                    lastDotY = dotY;
+                    sameDotAttempts = 0;
+                }
+
+                int cardClickY = Math.Clamp(dotY + 38, 175, 910);
+                Log($"Inbox scan #{iteration}: found unread mail dot at Y={dotY} (redPx={dotRedPx}); opening mail at (960, {cardClickY}).");
+                Click1080(RefCenterX, cardClickY, ClaimScreen.Inbox, $"Open unread Inbox mail #{iteration}");
+                SleepWithPauseCheck(1800);
+
+                frame = CaptureFrame();
+                bool claimedThisMail = TryClickInboxDetailClaimButton(frame, iteration);
+                if (claimedThisMail)
+                {
+                    claimed++;
+                    SleepWithPauseCheck(2000);
+                    DismissRewardPopup($"Dismiss Inbox mail #{iteration} reward");
+                    SleepWithPauseCheck(800);
+                }
+
+                // Return to Inbox list if still on mail detail view
+                frame = CaptureFrame();
+                if (!IsOnInboxListScreen(frame) && !IsOnMainMenu())
+                {
+                    DismissRewardPopup($"Dismiss Inbox detail overlay #{iteration}");
+                    SleepWithPauseCheck(500);
+                    frame = CaptureFrame();
+                    if (!IsOnInboxListScreen(frame) && TryFindCloseXButton(frame, out int detailCloseY))
+                    {
+                        Click1080(ModalCloseX, detailCloseY, ClaimScreen.Inbox, $"Close Inbox mail detail #{iteration}");
+                        SleepWithPauseCheck(1300);
+                    }
+                }
+            }
+
+            var endFrame = CaptureFrame();
+            if (TryFindCloseXButton(endFrame, out int closeY))
+            {
+                Click1080(ModalCloseX, closeY, ClaimScreen.Inbox, "Close Inbox modal");
+                SleepWithPauseCheck(1500);
+            }
+
+            return claimed;
+        }
+
+        private bool OpenInboxListModal()
+        {
+            Click1080(MainInboxX, MainInboxY, ClaimScreen.MainMenu, "Open News/Inbox");
+            SleepWithPauseCheck(2200);
+
+            var frame = CaptureFrame();
+            if (!TryFindCloseXButton(frame, out _))
+            {
+                Log("Inbox modal not confirmed on first click; retrying top-right icon once.");
+                Click1080(MainInboxX, MainInboxY, ClaimScreen.MainMenu, "Open News/Inbox (retry)");
+                SleepWithPauseCheck(2200);
+                frame = CaptureFrame();
+                if (!TryFindCloseXButton(frame, out _))
+                {
+                    Log("Inbox modal still not confirmed (Close X not detected); aborting Inbox step safely.");
+                    return false;
+                }
+            }
+
+            Click1080(InboxTabX, InboxTabY, ClaimScreen.Inbox, "Select INBOX tab");
+            SleepWithPauseCheck(1200);
+            return true;
+        }
+
+        private bool IsOnInboxListScreen(RgbFrame frame)
+        {
+            if (!_ocr.IsAvailable)
+                return TryFindCloseXButton(frame, out _);
+
+            string topTabs = OcrBoxText(frame, new Box1080(580, 55, 1320, 130));
+            return topTabs.Contains("INBOX", StringComparison.OrdinalIgnoreCase) ||
+                   topTabs.Contains("NEWS", StringComparison.OrdinalIgnoreCase) ||
+                   topTabs.Contains("COMMUNITY", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool TryFindUnreadInboxMailDot(RgbFrame frame, out int dotCenterY, out int redPx)
+        {
+            dotCenterY = 0;
+            redPx = 0;
+
+            // Unread mail red dots sit along the right edge of each mail card (X: 1168..1205, Y: 145..920)
+            for (int y = 145; y <= 885; y += 8)
+            {
+                int count = CountNotificationRed(frame, new Box1080(1168, y, 1205, y + 34));
+                if (count >= RedBadgeMinPixels)
+                {
+                    // Refine vertical center inside the detected band
+                    int bestY = y;
+                    int bestCount = count;
+                    for (int dy = 2; dy <= 16; dy += 2)
+                    {
+                        int c2 = CountNotificationRed(frame, new Box1080(1168, y + dy, 1205, y + dy + 34));
+                        if (c2 > bestCount)
+                        {
+                            bestCount = c2;
+                            bestY = y + dy;
+                        }
+                    }
+
+                    dotCenterY = bestY + 17;
+                    redPx = bestCount;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool TryClickInboxDetailClaimButton(RgbFrame frame, int iteration)
+        {
+            if (!_ocr.IsAvailable)
+            {
+                Log($"Inbox mail #{iteration}: Windows OCR unavailable; cannot safely locate CLAIM button.");
+                return false;
+            }
+
+            var words = _ocr.RecognizeCropWords(
+                frame.Bgra,
+                frame.Width,
+                frame.Height,
+                frame.Stride,
+                frame.ToPixelRect(new Box1080(620, 150, 1300, 960)),
+                upscaleFactor: 2);
+
+            OcrWordHit? bestHit = null;
+            int bestRefY = -1;
+
+            foreach (var hit in words)
+            {
+                if (hit.Text.Equals("CLAIMED", StringComparison.OrdinalIgnoreCase) ||
+                    hit.LineText.Contains("CLAIMED", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                bool isClaimWord =
+                    string.Equals(hit.Text, "CLAIM", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(hit.Text, "COLLECT", StringComparison.OrdinalIgnoreCase) ||
+                    hit.Text.StartsWith("CLAIM", StringComparison.OrdinalIgnoreCase);
+
+                if (!isClaimWord)
+                    continue;
+
+                // Exclude titles like "Claim your Drops!" and any purchase/external link text
+                if (hit.LineText.Contains("DROPS", StringComparison.OrdinalIgnoreCase) ||
+                    hit.LineText.Contains("YOUR", StringComparison.OrdinalIgnoreCase) ||
+                    hit.LineText.Contains("HTTP", StringComparison.OrdinalIgnoreCase) ||
+                    hit.LineText.Contains("GOLD", StringComparison.OrdinalIgnoreCase) ||
+                    hit.LineText.Contains("BUY", StringComparison.OrdinalIgnoreCase) ||
+                    hit.LineText.Contains("$", StringComparison.OrdinalIgnoreCase) ||
+                    hit.LineText.Contains("SHOP", StringComparison.OrdinalIgnoreCase) ||
+                    hit.LineText.Contains("STORE", StringComparison.OrdinalIgnoreCase) ||
+                    hit.LineText.Contains("BUNDLE", StringComparison.OrdinalIgnoreCase) ||
+                    hit.LineText.Contains("PREMIUM", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                int refX = frame.ToRefX(hit.CenterX);
+                int refY = frame.ToRefY(hit.CenterY);
+                if (refX < 640 || refX > 1280 || refY < 420 || refY > 945)
+                    continue;
+
+                // Prefer the lowest matching CLAIM button inside the mail detail panel
+                if (refY > bestRefY)
+                {
+                    bestRefY = refY;
+                    bestHit = hit;
+                }
+            }
+
+            if (bestHit == null)
+            {
+                Log($"Inbox mail #{iteration}: no CLAIM button detected in detail view.");
+                return false;
+            }
+
+            int clickX = frame.ToRefX(bestHit.Value.CenterX);
+            int clickY = frame.ToRefY(bestHit.Value.CenterY);
+            Log($"Inbox mail #{iteration}: clicking OCR \"{bestHit.Value.Text}\" (line=\"{bestHit.Value.LineText}\") at ({clickX}, {clickY}).");
+            Click1080(clickX, clickY, ClaimScreen.Inbox, $"Claim Inbox mail #{iteration}");
+            return true;
         }
 
         private (bool Found, int TopY, int CenterY, double CyanGlow, double BottomGlow, int LockWhitePx) FindBestSeasonPassFreeCell(RgbFrame frame)
@@ -1550,6 +1832,13 @@ namespace BoosterBot.Helpers
                         throw new InvalidOperationException($"Blocked unsafe Alliance Rewards click: ({x1080},{y1080}) [{reason}]");
                     break;
 
+                case ClaimScreen.Inbox:
+                    bool inInboxTab = x1080 >= 580 && x1080 <= 820 && y1080 >= 60 && y1080 <= 130;
+                    bool inInboxContent = x1080 >= 640 && x1080 <= 1280 && y1080 >= 150 && y1080 <= 950;
+                    if (!inInboxTab && !inInboxContent && !inCloseX)
+                        throw new InvalidOperationException($"Blocked unsafe Inbox click: ({x1080},{y1080}) [{reason}]");
+                    break;
+
                 case ClaimScreen.DismissOverlay:
                     if (x1080 > 350)
                         throw new InvalidOperationException($"Blocked unsafe dismiss click inside game canvas: ({x1080},{y1080}) [{reason}]");
@@ -1637,7 +1926,10 @@ namespace BoosterBot.Helpers
             => b >= 200 && g >= 160 && (b - r) >= 80;
 
         private static bool IsSeasonMissionBrightPink(byte r, byte g, byte b)
-            => r >= 180 && g >= 100 && b >= 220 && (b - g) >= 75 && (r - g) >= 45;
+            => b >= 185 && r >= 150 && (b - g) >= 40 && (r - g) >= 25;
+
+        private static bool IsSeasonMissionGlow(byte r, byte g, byte b)
+            => IsSeasonMissionBrightPink(r, g, b) || IsMissionBrightCyan(r, g, b);
 
         private static bool IsWeeklyBarCyan(byte r, byte g, byte b)
             => b >= 180 && g >= 150 && (b - r) >= 60;
