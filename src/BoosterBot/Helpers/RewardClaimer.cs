@@ -705,10 +705,21 @@ namespace BoosterBot.Helpers
 
                 Click1080(1240, clickY, ClaimScreen.SeasonPass, $"Claim Season Pass free reward #{claimed + 1}");
                 claimed++;
-                SleepWithPauseCheck(1800);
+                SleepWithPauseCheck(2200);
 
                 DismissRewardPopup($"Dismiss Season Pass reward #{claimed}");
-                SleepWithPauseCheck(600);
+                SleepWithPauseCheck(1200);
+
+                for (int dismissRetry = 1; dismissRetry <= 2; dismissRetry++)
+                {
+                    frame = CaptureFrame();
+                    if (TryFindCloseXButton(frame, out _))
+                        break;
+
+                    Log($"Season Pass reward #{claimed}: Close X not yet visible after dismiss; retrying DismissOverlay ({dismissRetry}/2).");
+                    DismissRewardPopup($"Dismiss Season Pass reward #{claimed} retry {dismissRetry}");
+                    SleepWithPauseCheck(1200);
+                }
             }
 
             frame = CaptureFrame();
