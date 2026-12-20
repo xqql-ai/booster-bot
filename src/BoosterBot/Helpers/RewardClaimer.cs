@@ -119,6 +119,8 @@ namespace BoosterBot.Helpers
         private const int MaxSeasonPassScrollPages = 3;
         private const int SeasonPassScrollX = 1240;
         private const int SeasonPassScrollY = 560;
+        private const int SeasonPassDismissX = 1160;
+        private const int SeasonPassDismissY = 950;
         private const int SeasonPassScrollNotchesPerPage = 5;
         private const int MouseWheelDeltaDown = -120;
 
@@ -707,7 +709,9 @@ namespace BoosterBot.Helpers
                 claimed++;
                 SleepWithPauseCheck(2200);
 
-                DismissRewardPopup($"Dismiss Season Pass reward #{claimed}");
+                // Season Pass reward presentation overlay only responds to taps inside the portrait viewport (X: 555..1365);
+                // (1160, 950) is safely inside viewport, strictly X >= 1080 (away from Get Premium), and above Close X.
+                Click1080(SeasonPassDismissX, SeasonPassDismissY, ClaimScreen.SeasonPass, $"Dismiss Season Pass reward #{claimed}");
                 SleepWithPauseCheck(1200);
 
                 for (int dismissRetry = 1; dismissRetry <= 2; dismissRetry++)
@@ -716,8 +720,8 @@ namespace BoosterBot.Helpers
                     if (TryFindCloseXButton(frame, out _))
                         break;
 
-                    Log($"Season Pass reward #{claimed}: Close X not yet visible after dismiss; retrying DismissOverlay ({dismissRetry}/2).");
-                    DismissRewardPopup($"Dismiss Season Pass reward #{claimed} retry {dismissRetry}");
+                    Log($"Season Pass reward #{claimed}: Close X not yet visible after in-viewport dismiss; retrying ({dismissRetry}/2).");
+                    Click1080(SeasonPassDismissX, SeasonPassDismissY, ClaimScreen.SeasonPass, $"Dismiss Season Pass reward #{claimed} retry {dismissRetry}");
                     SleepWithPauseCheck(1200);
                 }
             }
