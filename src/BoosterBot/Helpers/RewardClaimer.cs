@@ -59,6 +59,10 @@ namespace BoosterBot.Helpers
         private static readonly int[] WeeklyChestCenterXs = { 782, 877, 972, 1067, 1162 };
         private const int WeeklyChestCenterY = 258;
 
+        // Top Missions modal tabs (Tab 1 = Daily calendar, Tab 2 = Season Bonus Challenge, Tabs 3..7 = Chapters 1..5)
+        private static readonly int[] MissionTabCenterXs = { 746, 817, 888, 959, 1030, 1101, 1172 };
+        private const int MissionTabCenterY = 97;
+
         // Alliance Bounty Board: 3 active slots (top) + 2x4 available grid (bottom)
         private static readonly (Box1080 Box, int ClickX, int ClickY)[] ActiveBountySlots =
         {
@@ -90,6 +94,10 @@ namespace BoosterBot.Helpers
         private const double MissionBottomGlowMin = 0.18;
         private const int MaxDailyMissionClaims = 6;
 
+        private const double SeasonMissionTopGlowMin = 0.25;
+        private const double SeasonMissionBottomGlowMin = 0.18;
+        private const int MaxSeasonMissionClaimsPerTab = 6;
+
         private const double WeeklyBarCyanLockedMax = 0.20;
         private const double WeeklyWhiteLockMin = 0.045;
 
@@ -112,6 +120,7 @@ namespace BoosterBot.Helpers
         {
             MainMenu,
             Missions,
+            SeasonMissions,
             Shop,
             SeasonPass,
             Alliance,
@@ -261,10 +270,11 @@ namespace BoosterBot.Helpers
                 return false;
             }
 
-            Log($"Starting auto-claim cycle (interval={_config.ClaimIntervalMinutes}m, daily={_config.ClaimDailyMissions}, weekly={_config.ClaimWeeklyChests}, shop={_config.ClaimShopFreeCredits}, seasonPass={_config.ClaimSeasonPass}, allianceBounties={_config.ClaimAllianceBounties}, allianceRewards={_config.ClaimAllianceRewards}, winOcr={_ocr.IsAvailable}).");
+            Log($"Starting auto-claim cycle (interval={_config.ClaimIntervalMinutes}m, daily={_config.ClaimDailyMissions}, weekly={_config.ClaimWeeklyChests}, seasonMissions={_config.ClaimSeasonMissions}, shop={_config.ClaimShopFreeCredits}, seasonPass={_config.ClaimSeasonPass}, allianceBounties={_config.ClaimAllianceBounties}, allianceRewards={_config.ClaimAllianceRewards}, winOcr={_ocr.IsAvailable}).");
 
             int dailyClaimed = 0;
             int weeklyTapped = 0;
+            int seasonMissionsClaimed = 0;
             bool shopClaimed = false;
             int seasonPassClaimed = 0;
             int allianceBountiesClaimed = 0;
@@ -285,15 +295,15 @@ namespace BoosterBot.Helpers
                 Log($"Main menu badge pre-scan failed (continuing safely): {ex.Message}");
             }
 
-            if (_config.ClaimDailyMissions || _config.ClaimWeeklyChests)
+            if (_config.ClaimDailyMissions || _config.ClaimWeeklyChests || _config.ClaimSeasonMissions)
             {
                 try
                 {
-                    (dailyClaimed, weeklyTapped) = ClaimMissionsAndWeeklyChests();
+                    (dailyClaimed, weeklyTapped, seasonMissionsClaimed) = ClaimMissionsAndWeeklyChests();
                 }
                 catch (Exception ex)
                 {
-                    Log($"Missions/Weekly step error: {ex.Message}");
+                    Log($"Missions/Weekly/Season step error: {ex.Message}");
                 }
                 finally
                 {
@@ -349,19 +359,20 @@ namespace BoosterBot.Helpers
                 }
             }
 
-            Log($"Auto-claim cycle finished: dailyClaimed={dailyClaimed}, weeklyChestsTapped={weeklyTapped}, shopCreditsClaimed={shopClaimed}, seasonPassClaimed={seasonPassClaimed}, allianceBountiesClaimed={allianceBountiesClaimed}, allianceBountiesGrabbed={allianceBountiesGrabbed}, allianceRewardsClaimed={allianceRewardsClaimed}.");
+            Log($"Auto-claim cycle finished: dailyClaimed={dailyClaimed}, weeklyChestsTapped={weeklyTapped}, seasonMissionsClaimed={seasonMissionsClaimed}, shopCreditsClaimed={shopClaimed}, seasonPassClaimed={seasonPassClaimed}, allianceBountiesClaimed={allianceBountiesClaimed}, allianceBountiesGrabbed={allianceBountiesGrabbed}, allianceRewardsClaimed={allianceRewardsClaimed}.");
             return true;
         }
 
-        private (int DailyClaimed, int WeeklyTapped) ClaimMissionsAndWeeklyChests()
+        private (int DailyClaimed, int WeeklyTapped, int SeasonMissionsClaimed) ClaimMissionsAndWeeklyChests()
         {
             int dailyClaimed = 0;
             int weeklyTapped = 0;
+            int seasonMissionsClaimed = 0;
 
             if (!EnsureOnMainMenu("before Missions"))
             {
                 Log("Missions: not on main menu, skipping.");
-                return (0, 0);
+                return (0, 0, 0);
             }
 
             Click1080(MainMissionsX, MainMissionsY, ClaimScreen.MainMenu, "Open Missions");
@@ -377,8 +388,16 @@ namespace BoosterBot.Helpers
                 if (!TryFindCloseXButton(frame, out closeY))
                 {
                     Log("Missions modal still not confirmed (Close X not detected); aborting Missions step safely.");
-                    return (0, 0);
+                    return (0, 0, 0);
                 }
+            }
+
+            // Explicitly switch to Tab 1 (Daily Missions calendar icon) because the game auto-lands
+            // on a Season/Chapter tab when Tab 1 has no red badge while Tab 2+ has one.
+            if (_config.ClaimDailyMissions || _config.ClaimWeeklyChests)
+            {
+                Click1080(MissionTabCenterXs[0], MissionTabCenterY, ClaimScreen.Missions, "Select Daily Missions Tab #1");
+                SleepWithPauseCheck(1000);
             }
 
             // A1. Claim completed Daily Missions (bright cyan glowing cards in Y: 445..930)
@@ -457,7 +476,65 @@ namespace BoosterBot.Helpers
                 }
             }
 
-            // A3. Close Missions modal via bottom red X
+            // A3. Claim Season Missions & Chapter Tabs (Tab 2 ~ Tab 7) only when a tab has a red badge
+            if (_config.ClaimSeasonMissions)
+            {
+                bool modalClosed = false;
+                for (int tabIndex = 1; tabIndex < MissionTabCenterXs.Length && !modalClosed; tabIndex++)
+                {
+                    WaitIfPaused();
+                    frame = CaptureFrame();
+                    if (!TryFindCloseXButton(frame, out _))
+                    {
+                        Log("Missions modal no longer open before Season Missions tab scan; stopping.");
+                        break;
+                    }
+
+                    int tabNumber = tabIndex + 1;
+                    int tabX = MissionTabCenterXs[tabIndex];
+                    int badgeRedPx = CountNotificationRed(frame, new Box1080(tabX + 8, 62, tabX + 42, 94));
+                    if (badgeRedPx < RedBadgeMinPixels)
+                    {
+                        Log($"Season Missions Tab #{tabNumber} (X={tabX}): no red badge (redPx={badgeRedPx} < {RedBadgeMinPixels}), skipping.");
+                        continue;
+                    }
+
+                    Log($"Season Missions Tab #{tabNumber} (X={tabX}): red badge detected (redPx={badgeRedPx} >= {RedBadgeMinPixels}), switching tab.");
+                    Click1080(tabX, MissionTabCenterY, ClaimScreen.SeasonMissions, $"Open Season Missions Tab #{tabNumber}");
+                    SleepWithPauseCheck(1200);
+
+                    for (int iteration = 1; iteration <= MaxSeasonMissionClaimsPerTab; iteration++)
+                    {
+                        WaitIfPaused();
+                        frame = CaptureFrame();
+                        if (!TryFindCloseXButton(frame, out _))
+                        {
+                            Log($"Missions modal closed unexpectedly during Season Missions Tab #{tabNumber} scan; stopping.");
+                            modalClosed = true;
+                            break;
+                        }
+
+                        var candidate = FindBestClaimableSeasonMission(frame);
+                        if (!candidate.Found)
+                        {
+                            Log($"Season Missions Tab #{tabNumber} scan #{iteration}: no claimable card detected (bestTop={candidate.TopGlow:P1}, bestBot={candidate.BottomGlow:P1}).");
+                            break;
+                        }
+
+                        int clickY = Math.Clamp(candidate.CenterY, 195, 935);
+                        Log($"Season Missions Tab #{tabNumber} scan #{iteration}: claiming card at (960, {clickY}) [topY={candidate.TopY}, topGlow={candidate.TopGlow:P1}, botGlow={candidate.BottomGlow:P1}].");
+
+                        Click1080(RefCenterX, clickY, ClaimScreen.SeasonMissions, $"Claim Season Mission Tab #{tabNumber} #{iteration}");
+                        seasonMissionsClaimed++;
+                        SleepWithPauseCheck(1500);
+
+                        DismissRewardPopup($"Dismiss Season Mission Tab #{tabNumber} #{iteration} reward");
+                        SleepWithPauseCheck(600);
+                    }
+                }
+            }
+
+            // A4. Close Missions modal via bottom red X
             frame = CaptureFrame();
             if (TryFindCloseXButton(frame, out closeY))
             {
@@ -465,7 +542,7 @@ namespace BoosterBot.Helpers
                 SleepWithPauseCheck(1500);
             }
 
-            return (dailyClaimed, weeklyTapped);
+            return (dailyClaimed, weeklyTapped, seasonMissionsClaimed);
         }
 
         private bool ClaimShopFreeCredits()
@@ -1199,6 +1276,46 @@ namespace BoosterBot.Helpers
             return (true, bestTopY, bestTopY + 49, bestTopGlow, bestBotGlow);
         }
 
+        private (bool Found, int TopY, int CenterY, double TopGlow, double BottomGlow) FindBestClaimableSeasonMission(RgbFrame frame)
+        {
+            bool found = false;
+            int bestTopY = 0;
+            double bestScore = -1.0;
+            double bestTopGlow = 0.0;
+            double bestBotGlow = 0.0;
+
+            double maxObservedTop = 0.0;
+            double maxObservedBot = 0.0;
+
+            // Scan Season/Chapter tab content area (X: 760..1160, Y: 180..950) for bright pink-lavender glowing claimable cards
+            for (int y = 180; y <= 850; y += 4)
+            {
+                var topStats = frame.CountMatchingPixels(new Box1080(760, y, 1160, y + 12), IsSeasonMissionBrightPink);
+                var botStats = frame.CountMatchingPixels(new Box1080(760, y + 82, 1160, y + 100), IsSeasonMissionBrightPink);
+
+                if (topStats.Ratio > maxObservedTop) maxObservedTop = topStats.Ratio;
+                if (botStats.Ratio > maxObservedBot) maxObservedBot = botStats.Ratio;
+
+                if (topStats.Ratio >= SeasonMissionTopGlowMin && botStats.Ratio >= SeasonMissionBottomGlowMin)
+                {
+                    double score = topStats.Ratio + botStats.Ratio;
+                    if (score > bestScore)
+                    {
+                        found = true;
+                        bestScore = score;
+                        bestTopY = y;
+                        bestTopGlow = topStats.Ratio;
+                        bestBotGlow = botStats.Ratio;
+                    }
+                }
+            }
+
+            if (!found)
+                return (false, 0, 0, maxObservedTop, maxObservedBot);
+
+            return (true, bestTopY, bestTopY + 49, bestTopGlow, bestBotGlow);
+        }
+
         private (bool Found, int TopY, int CenterY, double CyanGlow, double BottomGlow, int LockWhitePx) FindBestSeasonPassFreeCell(RgbFrame frame)
         {
             bool found = false;
@@ -1385,10 +1502,18 @@ namespace BoosterBot.Helpers
                     if (x1080 >= 1015 && x1080 <= 1210 && y1080 >= 310 && y1080 <= 410)
                         throw new InvalidOperationException($"Blocked unsafe Missions click inside 120 Gold Refill zone: ({x1080},{y1080}) [{reason}]");
 
+                    bool inMissionTabs = x1080 >= 720 && x1080 <= 1200 && y1080 >= 70 && y1080 <= 115;
                     bool inWeeklyBand = y1080 >= 220 && y1080 <= 290;
                     bool inDailyBand = y1080 >= 445 && y1080 <= 930;
-                    if (!inWeeklyBand && !inDailyBand && !inCloseX)
+                    if (!inMissionTabs && !inWeeklyBand && !inDailyBand && !inCloseX)
                         throw new InvalidOperationException($"Blocked out-of-bounds Missions click: ({x1080},{y1080}) [{reason}]");
+                    break;
+
+                case ClaimScreen.SeasonMissions:
+                    bool inSeasonTabs = x1080 >= 720 && x1080 <= 1200 && y1080 >= 70 && y1080 <= 115;
+                    bool inSeasonCardBand = x1080 >= 730 && x1080 <= 1190 && y1080 >= 180 && y1080 <= 950;
+                    if (!inSeasonTabs && !inSeasonCardBand && !inCloseX)
+                        throw new InvalidOperationException($"Blocked out-of-bounds Season Missions click: ({x1080},{y1080}) [{reason}]");
                     break;
 
                 case ClaimScreen.Shop:
@@ -1510,6 +1635,9 @@ namespace BoosterBot.Helpers
 
         private static bool IsMissionBrightCyan(byte r, byte g, byte b)
             => b >= 200 && g >= 160 && (b - r) >= 80;
+
+        private static bool IsSeasonMissionBrightPink(byte r, byte g, byte b)
+            => r >= 180 && g >= 100 && b >= 220 && (b - g) >= 75 && (r - g) >= 45;
 
         private static bool IsWeeklyBarCyan(byte r, byte g, byte b)
             => b >= 180 && g >= 150 && (b - r) >= 60;

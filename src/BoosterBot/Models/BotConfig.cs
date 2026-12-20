@@ -36,6 +36,7 @@ namespace BoosterBot
         public int ClaimIntervalMinutes { get; }
         public bool ClaimDailyMissions { get; }
         public bool ClaimWeeklyChests { get; }
+        public bool ClaimSeasonMissions { get; }
         public bool ClaimShopFreeCredits { get; }
         public bool ClaimSeasonPass { get; }
         public bool ClaimAllianceBounties { get; }
@@ -195,6 +196,7 @@ namespace BoosterBot
             ClaimIntervalMinutes = ParseIntSetting(_settings, "claimIntervalMinutes", "rewardClaimSettings:claimIntervalMinutes", defaultValue: 120, minValue: 1);
             ClaimDailyMissions = ParseBoolSetting(_settings, "claimDailyMissions", "rewardClaimSettings:claimDailyMissions", defaultValue: true);
             ClaimWeeklyChests = ParseBoolSetting(_settings, "claimWeeklyChests", "rewardClaimSettings:claimWeeklyChests", defaultValue: true);
+            ClaimSeasonMissions = ParseBoolSetting(_settings, "claimSeasonMissions", "rewardClaimSettings:claimSeasonMissions", defaultValue: true);
             ClaimShopFreeCredits = ParseBoolSetting(_settings, "claimShopFreeCredits", "rewardClaimSettings:claimShopFreeCredits", defaultValue: true);
             ClaimSeasonPass = ParseBoolSetting(_settings, "claimSeasonPass", "rewardClaimSettings:claimSeasonPass", defaultValue: true);
             ClaimAllianceBounties = ParseBoolSetting(_settings, "claimAllianceBounties", "rewardClaimSettings:claimAllianceBounties", defaultValue: true);
