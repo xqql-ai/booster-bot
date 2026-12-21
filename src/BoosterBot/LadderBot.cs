@@ -43,14 +43,18 @@ namespace BoosterBot
                 attempts++;
 
                 _config.GetWindowPositions();
-                _game.ResetClick();
-                _game.ResetMenu();
-                _game.ResetClick();
-
-                Thread.Sleep(500);
-
-                _config.GetWindowPositions();
                 var onMenu = Check(_game.CanIdentifyMainMenu);
+                if (!onMenu)
+                {
+                    _game.ResetClick();
+                    _game.ResetMenu();
+                    _game.ResetClick();
+
+                    Thread.Sleep(1000);
+
+                    _config.GetWindowPositions();
+                    onMenu = Check(_game.CanIdentifyMainMenu);
+                }
                 if (onMenu)
                     DetermineLoopEntryPoint();
                 else

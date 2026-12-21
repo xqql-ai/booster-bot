@@ -361,7 +361,9 @@ namespace BoosterBot
 
         public void ResetClick() => SystemUtilities.Click(_config.ResetPoint);
 
-        public void ResetMenu() => SystemUtilities.Click(_config.Window.Left + _config.Center, _config.Window.Bottom - _config.Scale(5));
+        // Click the real MAIN nav tab center (960, 1015 on 1080p) instead of Window.Bottom - 5 (Y=1075),
+        // which hits the Windows taskbar/bottom screen edge and disrupts Main Menu detection.
+        public void ResetMenu() => ClickMainMenuNav();
 
         public void ClearError() => SystemUtilities.Click(_config.ClearErrorPoint);
 
@@ -862,10 +864,21 @@ namespace BoosterBot
             var rand = new Random();
             Logger.Log(_config.Localizer, "Log_BlindReset", _config.LogPath);
 
+            // If already on Main Menu, do not blind-click away from it
+            if (CanIdentifyMainMenu().IsMatch)
+                return;
+
             // If a Confirm Your Deck modal is open, safely dismiss it via Not Ready and return immediately
             if (TryDismissConfirmDeckModal())
             {
                 Thread.Sleep(rand.Next(500, 750));
+                return;
+            }
+
+            // If a modal with bottom-center red Close X (e.g. "Aw, Snap!" news error) is open, close it cleanly
+            if (TryClickModalCloseX())
+            {
+                Thread.Sleep(rand.Next(800, 1200));
                 return;
             }
 
