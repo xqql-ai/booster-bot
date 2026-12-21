@@ -25,6 +25,14 @@ namespace BoosterBot
         private const double CloseXRedRatioMin = 0.25;
         private const double CloseXWhiteRatioMin = 0.03;
 
+        // 1920x1080 reference constants for centered full-screen announcement/event modals (e.g. XP Sprint "LET'S GO!")
+        private const double AnnouncementCtaHalfMin = 0.35;
+        private const double AnnouncementBtnWhiteMin = 0.03;
+        private const double AnnouncementFlankDarkMin = 0.65;
+        private const double AnnouncementFlankCtaMax = 0.15;
+        private const double AnnouncementModalDarkMin = 0.55;
+        private const double AnnouncementSideDarkMin = 0.65;
+
         public GameUtilities(BotConfig config)
         {
             _config = config;
@@ -536,69 +544,14 @@ namespace BoosterBot
 
             try
             {
-                int closeY1080 = 1021;
-                bool detected = false;
-                double redRatio = 0;
-                double whiteRatio = 0;
+                int closeY1080;
+                double redRatio;
+                double whiteRatio;
+                bool detected;
 
                 using (var bmp = new Bitmap(BotConfig.DefaultImageLocation))
                 {
-                    var rect = MapRefBox(bmp.Width, bmp.Height, 926, 976, 994, 1054);
-                    if (rect.Width <= 0 || rect.Height <= 0)
-                        return false;
-
-                    var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-                    try
-                    {
-                        int byteCount = Math.Abs(data.Stride) * rect.Height;
-                        byte[] buf = new byte[byteCount];
-                        Marshal.Copy(data.Scan0, buf, 0, byteCount);
-
-                        int total = rect.Width * rect.Height;
-                        int redCount = 0;
-                        int whiteCount = 0;
-                        int minY = int.MaxValue;
-                        int maxY = -1;
-
-                        for (int y = 0; y < rect.Height; y++)
-                        {
-                            int rowOffset = y * data.Stride;
-                            for (int x = 0; x < rect.Width; x++)
-                            {
-                                int idx = rowOffset + (x * 4);
-                                byte b = buf[idx];
-                                byte g = buf[idx + 1];
-                                byte r = buf[idx + 2];
-
-                                if (r >= 150 && g <= 95 && b <= 95 && (r - Math.Max(g, b)) >= 60)
-                                {
-                                    redCount++;
-                                    int absY = rect.Top + y;
-                                    if (absY < minY) minY = absY;
-                                    if (absY > maxY) maxY = absY;
-                                }
-
-                                if (r >= 220 && g >= 220 && b >= 220)
-                                    whiteCount++;
-                            }
-                        }
-
-                        redRatio = total > 0 ? redCount / (double)total : 0;
-                        whiteRatio = total > 0 ? whiteCount / (double)total : 0;
-                        if (redRatio >= CloseXRedRatioMin && whiteRatio >= CloseXWhiteRatioMin)
-                        {
-                            detected = true;
-                            if (maxY >= minY && bmp.Height > 0)
-                            {
-                                double scaleY = bmp.Height / (double)RefHeight;
-                                closeY1080 = Math.Clamp((int)Math.Round(((minY + maxY) / 2.0) / scaleY), 995, 1035);
-                            }
-                        }
-                    }
-                    finally
-                    {
-                        bmp.UnlockBits(data);
-                    }
+                    detected = DetectModalCloseX(bmp, out closeY1080, out redRatio, out whiteRatio);
                 }
 
                 if (!detected)
@@ -626,6 +579,222 @@ namespace BoosterBot
             catch
             {
                 return false;
+            }
+        }
+
+        public bool CanIdentifyCenteredAnnouncementModal()
+            => CanIdentifyCenteredAnnouncementModal(out _, out _, out _);
+
+        public bool CanIdentifyCenteredAnnouncementModal(out int buttonCenterX1080, out int buttonCenterY1080, out string details)
+        {
+            buttonCenterX1080 = RefCenterX;
+            buttonCenterY1080 = 778;
+            details = string.Empty;
+
+            if (!File.Exists(BotConfig.DefaultImageLocation))
+                return false;
+
+            try
+            {
+                using var bmp = new Bitmap(BotConfig.DefaultImageLocation);
+                if (DetectModalCloseX(bmp, out _, out double closeXRed, out double closeXWhite))
+                {
+                    details = $"hasCloseX(red={closeXRed:F3}, white={closeXWhite:F3})";
+                    return false;
+                }
+
+                var leftHalf = MeasureAnnouncementBox(bmp, 865, 750, 960, 806);
+                var rightHalf = MeasureAnnouncementBox(bmp, 960, 750, 1055, 806);
+                var btnCore = MeasureAnnouncementBox(bmp, 875, 758, 1045, 798);
+                var flankLeft = MeasureAnnouncementBox(bmp, 745, 750, 850, 806);
+                var flankRight = MeasureAnnouncementBox(bmp, 1070, 750, 1175, 806);
+                var modalBox = MeasureAnnouncementBox(bmp, 760, 350, 1160, 720);
+                var sideLeft = MeasureAnnouncementBox(bmp, 600, 360, 740, 720);
+                var sideRight = MeasureAnnouncementBox(bmp, 1180, 360, 1320, 720);
+
+                int totalCtaCount = leftHalf.CtaCount + rightHalf.CtaCount;
+                if (totalCtaCount > 0 && bmp.Height > 0)
+                {
+                    double scaleY = bmp.Height / (double)RefHeight;
+                    double avgX = (leftHalf.SumX + rightHalf.SumX) / (double)totalCtaCount;
+                    double avgY = (leftHalf.SumY + rightHalf.SumY) / (double)totalCtaCount;
+                    buttonCenterX1080 = Math.Clamp((int)Math.Round(RefCenterX + (avgX - bmp.Width / 2.0) / scaleY), 940, 980);
+                    buttonCenterY1080 = Math.Clamp((int)Math.Round(avgY / scaleY), 760, 796);
+                }
+
+                details = $"ctaL={leftHalf.CtaRatio:F3}, ctaR={rightHalf.CtaRatio:F3}, btnW={btnCore.WhiteRatio:F3}, flkLD={flankLeft.DarkRatio:F3}, flkRD={flankRight.DarkRatio:F3}, flkLC={flankLeft.CtaRatio:F3}, flkRC={flankRight.CtaRatio:F3}, modD={modalBox.DarkRatio:F3}, sidLD={sideLeft.DarkRatio:F3}, sidRD={sideRight.DarkRatio:F3}";
+
+                return leftHalf.CtaRatio >= AnnouncementCtaHalfMin
+                    && rightHalf.CtaRatio >= AnnouncementCtaHalfMin
+                    && btnCore.WhiteRatio >= AnnouncementBtnWhiteMin
+                    && flankLeft.DarkRatio >= AnnouncementFlankDarkMin
+                    && flankRight.DarkRatio >= AnnouncementFlankDarkMin
+                    && flankLeft.CtaRatio <= AnnouncementFlankCtaMax
+                    && flankRight.CtaRatio <= AnnouncementFlankCtaMax
+                    && modalBox.DarkRatio >= AnnouncementModalDarkMin
+                    && sideLeft.DarkRatio >= AnnouncementSideDarkMin
+                    && sideRight.DarkRatio >= AnnouncementSideDarkMin;
+            }
+            catch (Exception ex)
+            {
+                details = $"error={ex.Message}";
+                return false;
+            }
+        }
+
+        public bool TryClickCenteredAnnouncementButton()
+        {
+            if (!CanIdentifyCenteredAnnouncementModal(out int btnX1080, out int btnY1080, out string details))
+                return false;
+
+            _config.Window = SystemUtilities.GetGameWindowLocation();
+            int winW = _config.Window.Right - _config.Window.Left;
+            int winH = _config.Window.Bottom - _config.Window.Top;
+            if (winW <= 0 || winH <= 0)
+                return false;
+
+            double winScaleY = winH / (double)RefHeight;
+            int sx = _config.Window.Left + (int)Math.Round(winW / 2.0 + (btnX1080 - RefCenterX) * winScaleY);
+            int sy = _config.Window.Top + (int)Math.Round(btnY1080 * winScaleY);
+            sx = Math.Clamp(sx, _config.Window.Left + 10, _config.Window.Right - 10);
+            sy = Math.Clamp(sy, _config.Window.Top + 10, _config.Window.Bottom - 10);
+
+            Logger.Log(_config.Localizer,
+                $"[AntiStuck] Detected centered announcement popup ({details}); clicking centered button at ({sx},{sy}) and returning to Main Menu.",
+                _config.LogPath,
+                directWrite: true);
+            SystemUtilities.Click(sx, sy);
+            return true;
+        }
+
+        private static bool DetectModalCloseX(Bitmap bmp, out int closeY1080, out double redRatio, out double whiteRatio)
+        {
+            closeY1080 = 1021;
+            redRatio = 0;
+            whiteRatio = 0;
+
+            var rect = MapRefBox(bmp.Width, bmp.Height, 926, 976, 994, 1054);
+            if (rect.Width <= 0 || rect.Height <= 0)
+                return false;
+
+            var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int byteCount = Math.Abs(data.Stride) * rect.Height;
+                byte[] buf = new byte[byteCount];
+                Marshal.Copy(data.Scan0, buf, 0, byteCount);
+
+                int total = rect.Width * rect.Height;
+                int redCount = 0;
+                int whiteCount = 0;
+                int minY = int.MaxValue;
+                int maxY = -1;
+
+                for (int y = 0; y < rect.Height; y++)
+                {
+                    int rowOffset = y * data.Stride;
+                    for (int x = 0; x < rect.Width; x++)
+                    {
+                        int idx = rowOffset + (x * 4);
+                        byte b = buf[idx];
+                        byte g = buf[idx + 1];
+                        byte r = buf[idx + 2];
+
+                        if (r >= 150 && g <= 95 && b <= 95 && (r - Math.Max(g, b)) >= 60)
+                        {
+                            redCount++;
+                            int absY = rect.Top + y;
+                            if (absY < minY) minY = absY;
+                            if (absY > maxY) maxY = absY;
+                        }
+
+                        if (r >= 220 && g >= 220 && b >= 220)
+                            whiteCount++;
+                    }
+                }
+
+                redRatio = total > 0 ? redCount / (double)total : 0;
+                whiteRatio = total > 0 ? whiteCount / (double)total : 0;
+                if (redRatio >= CloseXRedRatioMin && whiteRatio >= CloseXWhiteRatioMin)
+                {
+                    if (maxY >= minY && bmp.Height > 0)
+                    {
+                        double scaleY = bmp.Height / (double)RefHeight;
+                        closeY1080 = Math.Clamp((int)Math.Round(((minY + maxY) / 2.0) / scaleY), 995, 1035);
+                    }
+                    return true;
+                }
+
+                return false;
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
+            }
+        }
+
+        private static bool IsAnnouncementCtaColor(byte r, byte g, byte b)
+        {
+            bool isPurple = b >= 75 && r >= 35 && (b - g) >= 35;
+            bool isBlueCyan = b >= 110 && (b - r) >= 45 && g <= 230;
+            return isPurple || isBlueCyan;
+        }
+
+        private static bool IsDimmedDarkPixel(byte r, byte g, byte b)
+            => r < 60 && g < 60 && b < 75;
+
+        private static (double CtaRatio, double WhiteRatio, double DarkRatio, int CtaCount, long SumX, long SumY) MeasureAnnouncementBox(
+            Bitmap bmp, int left1080, int top1080, int right1080, int bottom1080)
+        {
+            var rect = MapRefBox(bmp.Width, bmp.Height, left1080, top1080, right1080, bottom1080);
+            if (rect.Width <= 0 || rect.Height <= 0)
+                return (0, 0, 0, 0, 0, 0);
+
+            var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int byteCount = Math.Abs(data.Stride) * rect.Height;
+                byte[] buf = new byte[byteCount];
+                Marshal.Copy(data.Scan0, buf, 0, byteCount);
+
+                int total = rect.Width * rect.Height;
+                int cta = 0;
+                int white = 0;
+                int dark = 0;
+                long sumX = 0;
+                long sumY = 0;
+
+                for (int y = 0; y < rect.Height; y++)
+                {
+                    int rowOffset = y * data.Stride;
+                    int absY = rect.Top + y;
+                    for (int x = 0; x < rect.Width; x++)
+                    {
+                        int idx = rowOffset + (x * 4);
+                        byte b = buf[idx];
+                        byte g = buf[idx + 1];
+                        byte r = buf[idx + 2];
+
+                        if (IsAnnouncementCtaColor(r, g, b))
+                        {
+                            cta++;
+                            sumX += rect.Left + x;
+                            sumY += absY;
+                        }
+
+                        if (r >= 190 && g >= 190 && b >= 190)
+                            white++;
+
+                        if (IsDimmedDarkPixel(r, g, b))
+                            dark++;
+                    }
+                }
+
+                return (cta / (double)total, white / (double)total, dark / (double)total, cta, sumX, sumY);
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
             }
         }
 

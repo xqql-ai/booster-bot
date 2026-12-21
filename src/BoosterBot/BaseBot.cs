@@ -137,18 +137,38 @@ namespace BoosterBot
             }
 
             // 2. Click bottom-center modal close X if present
-            if (_game.TryClickModalCloseX())
+            bool clickedCloseX = _game.TryClickModalCloseX();
+            if (clickedCloseX)
                 SleepWithPauseCheck(1200);
 
-            // 3. Click left black edge to dismiss full-screen overlays/popups
+            // 3. Detect & dismiss centered full-screen announcement/event popup (e.g. 03:00 daily reset XP Sprint "LET'S GO!")
+            if (!clickedCloseX && _game.TryClickCenteredAnnouncementButton())
+            {
+                SleepWithPauseCheck(1500);
+                _game.ClickLeftBlackEdgeDismiss();
+                SleepWithPauseCheck(800);
+                _game.ClickMainMenuNav();
+                SleepWithPauseCheck(1500);
+                _config.GetWindowPositions();
+                if (!_game.CanIdentifyCenteredAnnouncementModal())
+                {
+                    Logger.Log(_config.Localizer,
+                        $"[AntiStuck] Centered announcement popup dismissed during escalated recovery cycle #{nextCycle}; resuming state detection immediately.",
+                        _logPath,
+                        directWrite: true);
+                    return nextCycle;
+                }
+            }
+
+            // 4. Click left black edge to dismiss full-screen overlays/popups
             _game.ClickLeftBlackEdgeDismiss();
             SleepWithPauseCheck(800);
 
-            // 4. Send ESC as a gentle modal dismiss
+            // 5. Send ESC as a gentle modal dismiss
             _game.PressEscKey();
             SleepWithPauseCheck(800);
 
-            // 5. Click bottom-center MAIN nav tab to return to main menu
+            // 6. Click bottom-center MAIN nav tab to return to main menu
             _game.ClickMainMenuNav();
             SleepWithPauseCheck(1500);
 
