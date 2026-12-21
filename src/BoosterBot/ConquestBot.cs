@@ -401,7 +401,21 @@ namespace BoosterBot
             }
             else
             {
-                Thread.Sleep(500);
+                SleepWithPauseCheck(500);
+            }
+
+            // Wait briefly (up to 8s) for SNAP to transition from Confirm Your Deck into Matchmaking or directly into Active Match
+            var entryWait = Stopwatch.StartNew();
+            while (entryWait.Elapsed.TotalSeconds < 8.0)
+            {
+                _config.GetWindowPositions();
+                if (Check(() => _game.CanIdentifyConquestMatchmaking()))
+                    return WaitForMatchmaking();
+
+                if (Check(_game.CanIdentifyActiveConquestMatch))
+                    return PlayMatch();
+
+                SleepWithPauseCheck(1000);
             }
 
             return WaitForMatchmaking();
@@ -409,27 +423,80 @@ namespace BoosterBot
 
         private bool WaitForMatchmaking()
         {
+            const double matchmakingTimeoutSeconds = 120.0;
+            const int pollIntervalMs = 3000;
+            const int maxConsecutiveMisses = 2;
+            const double postMatchmakingTransitionSeconds = 25.0;
+
             _config.GetWindowPositions();
 
             var mmTimer = new Stopwatch();
             mmTimer.Start();
 
+            int consecutiveMisses = 0;
+
             Log("Log_Check_Matchmaking", true);
-            while (Check(() => _game.CanIdentifyConquestMatchmaking()))
+            while (true)
             {
-                if (mmTimer.Elapsed.TotalSeconds > 600)
+                CheckForPause();
+                _config.GetWindowPositions();
+
+                if (Check(() => _game.CanIdentifyConquestMatchmaking()))
                 {
-                    Log("Log_Check_Matchmaking_Hanged");
-                    _game.ClickCancel();
-                    return true;
+                    consecutiveMisses = 0;
+
+                    if (mmTimer.Elapsed.TotalSeconds >= matchmakingTimeoutSeconds)
+                    {
+                        Log("Log_Check_Matchmaking_Hanged");
+                        _game.ClickCancel();
+                        SleepWithPauseCheck(2000);
+                        return false;
+                    }
+
+                    Log("Log_Matchmaking_Waiting", replace: [new("%ELAPSED%", mmTimer.Elapsed.ToString())]);
+                    SleepWithPauseCheck(pollIntervalMs);
+                    continue;
                 }
 
-                Log("Log_Matchmaking_Waiting", replace: [new("%ELAPSED%", mmTimer.Elapsed.ToString())]);
-                Thread.Sleep(5000);
-                _config.GetWindowPositions();
-            }
+                if (Check(_game.CanIdentifyActiveConquestMatch))
+                    return PlayMatch();
 
-            return PlayMatch();
+                consecutiveMisses++;
+                if (consecutiveMisses < maxConsecutiveMisses)
+                {
+                    // Tolerate brief 1-frame animation/glow flickers while matchmaking is active
+                    SleepWithPauseCheck(1500);
+                    continue;
+                }
+
+                // Matchmaking screen has exited (e.g. Match Found -> VS banner -> board loading).
+                // Wait smoothly for the active match board/buttons to load instead of prematurely failing into BlindReset.
+                var transitionTimer = Stopwatch.StartNew();
+                bool resumedMatchmaking = false;
+                while (transitionTimer.Elapsed.TotalSeconds < postMatchmakingTransitionSeconds)
+                {
+                    SleepWithPauseCheck(2000);
+                    _config.GetWindowPositions();
+
+                    if (Check(_game.CanIdentifyActiveConquestMatch))
+                        return PlayMatch();
+
+                    if (Check(() => _game.CanIdentifyConquestMatchmaking()))
+                    {
+                        consecutiveMisses = 0;
+                        resumedMatchmaking = true;
+                        break;
+                    }
+
+                    if (Check(_game.CanIdentifyMainMenu) || Check(_game.CanIdentifyConquestPlayBtn) || Check(_game.CanIdentifyAnyConquestLobby))
+                        return false;
+                }
+
+                if (resumedMatchmaking)
+                    continue;
+
+                return false;
+            }
         }
 
         private bool PlayMatch()

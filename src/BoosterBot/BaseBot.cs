@@ -121,6 +121,16 @@ namespace BoosterBot
             CheckForPause();
             _config.GetWindowPositions();
 
+            // 0. Never interrupt active matchmaking during escalated recovery
+            if (_game.CanIdentifyMatchmakingScreen(out var mmDetails))
+            {
+                Logger.Log(_config.Localizer,
+                    $"[AntiStuck] Matchmaking screen detected during escalated recovery ({mmDetails}); skipping dismiss clicks so matchmaking can complete.",
+                    _logPath,
+                    directWrite: true);
+                return recoveryCycle;
+            }
+
             // 1. Safely dismiss Confirm Your Deck modal via Not Ready if detected
             if (_game.TryDismissConfirmDeckModal())
             {

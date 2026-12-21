@@ -33,6 +33,17 @@ namespace BoosterBot
         private const double AnnouncementModalDarkMin = 0.55;
         private const double AnnouncementSideDarkMin = 0.65;
 
+        // 1920x1080 reference constants for Conquest/Ladder Matchmaking screen
+        // Calibrated against live 1920x1080 EN screenshot (snap-qdiag.png) + 42 negative SNAP screens:
+        // Wide red CANCEL button: X=[863..1052], Y=[977..1048]; outer wings distinguish it from circular Close X (X=[926..994]).
+        private const double MatchmakingWingRedMin = 0.40;
+        private const double MatchmakingWingWhiteMax = 0.08;
+        private const double MatchmakingCoreRedMin = 0.35;
+        private const double MatchmakingCoreWhiteMin = 0.04;
+        private const double MatchmakingFlankRedMax = 0.05;
+        private const double MatchmakingDarkCyanMin = 0.65;
+        private const double MatchmakingCyanGlowMin = 0.12;
+
         public GameUtilities(BotConfig config)
         {
             _config = config;
@@ -167,8 +178,8 @@ namespace BoosterBot
         private IdentificationResult CheckSimilarity(Func<Rect> getAreaFunc, string referenceImagePath, double threshold = 0.95, bool cropOnly = false)
         {
             var area = getAreaFunc();
-            if (threshold != _defaultConfidence)
-                threshold = _defaultConfidence;
+            // Respect lower caller-specified thresholds (e.g. 0.7 for matchmaking) while still capping at _defaultConfidence when downscaled.
+            threshold = Math.Min(threshold, _defaultConfidence);
             return ImageUtilities.CheckImageAreaSimilarity(area, referenceImagePath, threshold, cropOnly: cropOnly);
         }
 
@@ -307,10 +318,15 @@ namespace BoosterBot
                 );
 
         public IdentificationResult CanIdentifyConquestMatchmaking(bool returnFirstFound = true)
-            => CheckMultipleSimilarities(returnFirstFound,
+        {
+            if (CanIdentifyMatchmakingScreen(out var details))
+                return new IdentificationResult(true, [$"   MATCHMAKING_LOCKBITS: True ({details})"]);
+
+            return CheckMultipleSimilarities(returnFirstFound,
                     (_mappings.GetConquestMatchmakingCancel, _mappings.REF_CONQ_BTN_MATCHMAKING_1, 0.7),
                     (_mappings.GetConquestMatchmakingCancel, _mappings.REF_CONQ_BTN_MATCHMAKING_2, 0.7)
                 );
+        }
 
         public IdentificationResult CanIdentifyConquestRetreatBtn(bool returnFirstFound = true)
             => CheckMultipleSimilarities(returnFirstFound,
@@ -539,9 +555,112 @@ namespace BoosterBot
             return true;
         }
 
+        public bool CanIdentifyMatchmakingScreen() => CanIdentifyMatchmakingScreen(out _);
+
+        public bool CanIdentifyMatchmakingScreen(out string details)
+        {
+            details = string.Empty;
+            if (!File.Exists(BotConfig.DefaultImageLocation))
+                return false;
+
+            try
+            {
+                using var bmp = new Bitmap(BotConfig.DefaultImageLocation);
+                var leftWing = MeasureMatchmakingBox(bmp, 868, 995, 912, 1030);
+                var rightWing = MeasureMatchmakingBox(bmp, 1008, 995, 1048, 1030);
+                var btnCore = MeasureMatchmakingBox(bmp, 918, 996, 1002, 1026);
+                var flankLeft = MeasureMatchmakingBox(bmp, 760, 982, 855, 1044);
+                var flankRight = MeasureMatchmakingBox(bmp, 1065, 982, 1160, 1044);
+                var arenaLeft = MeasureMatchmakingBox(bmp, 600, 500, 820, 880);
+                var arenaRight = MeasureMatchmakingBox(bmp, 1100, 500, 1320, 880);
+                var vsCenter = MeasureMatchmakingBox(bmp, 880, 440, 1040, 600);
+                var waitTimeStrip = MeasureMatchmakingBox(bmp, 800, 900, 1120, 945);
+
+                details = $"lwR={leftWing.RedRatio:F3}, rwR={rightWing.RedRatio:F3}, coreR={btnCore.RedRatio:F3}, coreW={btnCore.WhiteRatio:F3}, flDC={flankLeft.DarkOrCyanRatio:F3}, frDC={flankRight.DarkOrCyanRatio:F3}, alDC={arenaLeft.DarkOrCyanRatio:F3}, arDC={arenaRight.DarkOrCyanRatio:F3}, vsC={vsCenter.CyanRatio:F3}, wtC={waitTimeStrip.CyanRatio:F3}";
+
+                return leftWing.RedRatio >= MatchmakingWingRedMin
+                    && leftWing.WhiteRatio <= MatchmakingWingWhiteMax
+                    && rightWing.RedRatio >= MatchmakingWingRedMin
+                    && rightWing.WhiteRatio <= MatchmakingWingWhiteMax
+                    && btnCore.RedRatio >= MatchmakingCoreRedMin
+                    && btnCore.WhiteRatio >= MatchmakingCoreWhiteMin
+                    && flankLeft.RedRatio <= MatchmakingFlankRedMax
+                    && flankLeft.DarkOrCyanRatio >= MatchmakingDarkCyanMin
+                    && flankRight.RedRatio <= MatchmakingFlankRedMax
+                    && flankRight.DarkOrCyanRatio >= MatchmakingDarkCyanMin
+                    && arenaLeft.RedRatio <= MatchmakingFlankRedMax
+                    && arenaLeft.DarkOrCyanRatio >= MatchmakingDarkCyanMin
+                    && arenaRight.RedRatio <= MatchmakingFlankRedMax
+                    && arenaRight.DarkOrCyanRatio >= MatchmakingDarkCyanMin
+                    && (vsCenter.CyanRatio >= MatchmakingCyanGlowMin || waitTimeStrip.CyanRatio >= MatchmakingCyanGlowMin);
+            }
+            catch (Exception ex)
+            {
+                details = $"error={ex.Message}";
+                return false;
+            }
+        }
+
+        private static (double RedRatio, double WhiteRatio, double CyanRatio, double DarkOrCyanRatio) MeasureMatchmakingBox(
+            Bitmap bmp, int left1080, int top1080, int right1080, int bottom1080)
+        {
+            var rect = MapRefBox(bmp.Width, bmp.Height, left1080, top1080, right1080, bottom1080);
+            if (rect.Width <= 0 || rect.Height <= 0)
+                return (0, 0, 0, 0);
+
+            var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int byteCount = Math.Abs(data.Stride) * rect.Height;
+                byte[] buf = new byte[byteCount];
+                Marshal.Copy(data.Scan0, buf, 0, byteCount);
+
+                int total = rect.Width * rect.Height;
+                int red = 0;
+                int white = 0;
+                int cyan = 0;
+                int darkOrCyan = 0;
+
+                for (int y = 0; y < rect.Height; y++)
+                {
+                    int rowOffset = y * data.Stride;
+                    for (int x = 0; x < rect.Width; x++)
+                    {
+                        int idx = rowOffset + (x * 4);
+                        byte b = buf[idx];
+                        byte g = buf[idx + 1];
+                        byte r = buf[idx + 2];
+
+                        if (r >= 85 && (r - g) >= 35 && (r - b) >= 35)
+                            red++;
+
+                        if (r >= 190 && g >= 190 && b >= 190)
+                            white++;
+
+                        bool isCyan = b >= 80 && g >= 60 && (b - r) >= 25 && (g - r) >= 15;
+                        if (isCyan)
+                            cyan++;
+
+                        if ((r <= 50 && g <= 95 && b <= 115 && b >= r) || isCyan)
+                            darkOrCyan++;
+                    }
+                }
+
+                return (red / (double)total, white / (double)total, cyan / (double)total, darkOrCyan / (double)total);
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
+            }
+        }
+
         public bool TryClickModalCloseX()
         {
             if (!File.Exists(BotConfig.DefaultImageLocation))
+                return false;
+
+            // Never click the matchmaking CANCEL button, which sits in the same bottom-center Y band as Modal Close X
+            if (CanIdentifyMatchmakingScreen(out _))
                 return false;
 
             try
@@ -867,6 +986,16 @@ namespace BoosterBot
             // If already on Main Menu, do not blind-click away from it
             if (CanIdentifyMainMenu().IsMatch)
                 return;
+
+            // Never blind-click (ClearError hits 960,1030 = CANCEL, and ESC cancels queue) while matchmaking is active
+            if (CanIdentifyMatchmakingScreen(out var mmDetails))
+            {
+                Logger.Log(_config.Localizer,
+                    $"[AntiStuck] Matchmaking screen detected during BlindReset ({mmDetails}); skipping blind clicks to avoid self-cancel.",
+                    _config.LogPath,
+                    directWrite: true);
+                return;
+            }
 
             // If a Confirm Your Deck modal is open, safely dismiss it via Not Ready and return immediately
             if (TryDismissConfirmDeckModal())
